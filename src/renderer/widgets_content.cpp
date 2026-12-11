@@ -618,7 +618,9 @@ void calloutWidget(ImGuiRenderer& renderer, const ElementNode& element, const No
 
   const ImVec2 textOrigin = ImVec2(origin.x + 26.0f, origin.y);
   ImGui::SetCursorScreenPos(textOrigin);
-  renderer.pushWidth(renderer.contentWidth() - 52.0f);
+  // The dismiss target needs its own gutter; without one the text can use the full right
+  // edge, so an unbound callout keeps symmetric horizontal padding.
+  renderer.pushWidth(renderer.contentWidth() - 26.0f - (bound ? 26.0f : 0.0f));
   renderer.textWrapped(TextRole::BodyBold, propString(element, "title"), t.color.text);
   const std::string description = propString(element, "description");
   if (!description.empty()) {
@@ -628,9 +630,15 @@ void calloutWidget(ImGuiRenderer& renderer, const ElementNode& element, const No
   renderer.popWidth();
 
   if (bound) {
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + renderer.contentWidth() - 20.0f, origin.y));
+    // A 16px dismiss target centred on the title line keeps the callout's top and bottom
+    // insets equal instead of letting a 20px button set the block height on its own.
+    const float dismiss = 16.0f;
+    const float titleLine = lineHeight(TextRole::BodyBold);
+    ImGui::SetCursorScreenPos(
+        ImVec2(origin.x + renderer.contentWidth() - dismiss,
+               origin.y + std::max(0.0f, (titleLine - dismiss) * 0.5f)));
     ImGui::PushID("dismiss");
-    if (renderer.iconOnlyButton("dismiss", "x", "tertiary", 20.0f, true))
+    if (renderer.iconOnlyButton("dismiss", "x", "tertiary", dismiss, true))
       renderer.writeBound(ctx, element, "visible", Value::boolean(false));
     ImGui::PopID();
   }
@@ -642,15 +650,22 @@ void textCalloutWidget(ImGuiRenderer& renderer, const ElementNode& element, cons
   const std::string variant = enumProp(element, "variant", "neutral");
   const ImVec4 accent = toneColor(variant);
   const ImVec2 origin = ImGui::GetCursorScreenPos();
-  const float startY = origin.y;
   ImGui::Indent(space(Space::M));
+  // Match Callout's vertical rhythm so a boxed and a text callout sharing a row start on the
+  // same title baseline; the rule still spans only the text block.
+  renderer.spacer(Space::M);
+  const float textTop = ImGui::GetCursorScreenPos().y;
   renderer.textWrapped(TextRole::BodyBold, propString(element, "title"), t.color.text);
   const std::string description = propString(element, "description");
-  if (!description.empty()) renderer.textWrapped(TextRole::Small, description, t.color.textMuted);
+  if (!description.empty()) {
+    renderer.spacer(Space::XS);
+    renderer.textWrapped(TextRole::Small, description, t.color.textMuted);
+  }
+  const float textBottom = ImGui::GetCursorScreenPos().y;
+  renderer.spacer(Space::M);
   ImGui::Unindent(space(Space::M));
-  const float endY = ImGui::GetCursorScreenPos().y;
-  renderer.drawList()->AddRectFilled(ImVec2(origin.x, startY + 1.0f),
-                                     ImVec2(origin.x + 3.0f, endY - 2.0f), col(accent), 2.0f);
+  renderer.drawList()->AddRectFilled(ImVec2(origin.x, textTop + 1.0f),
+                                     ImVec2(origin.x + 3.0f, textBottom - 2.0f), col(accent), 2.0f);
   (void)ctx;
 }
 

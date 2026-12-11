@@ -207,7 +207,7 @@ void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
   options.fill = t.color.surfaceAlt;
   renderer.beginSurface(ctx, options);
 
-  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(space(Space::S), 6.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(space(Space::S), 5.0f));
   const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                 ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
   if (ImGui::BeginTable("table", static_cast<int>(columns.size()), flags)) {

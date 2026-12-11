@@ -9,8 +9,6 @@
 #include <cmath>
 #include <set>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -206,7 +204,6 @@ struct ImGuiRenderer::Impl {
   // cards, tabs, callouts and switch groups visible.
   struct SurfaceFrame {
     std::string id;
-    std::string path;
     ImVec2 min;
     float width = 0.0f;
     float padding = 0.0f;
@@ -696,7 +693,6 @@ void ImGuiRenderer::beginSurface(const NodeCtx& ctx, const SurfaceOptions& optio
   const DesignTokens& t = tokens();
   Impl::SurfaceFrame frame;
   frame.id = "##surf_" + std::to_string(impl_->surfaceSeq++);
-  frame.path = ctx.idPath;
   frame.min = ImGui::GetCursorScreenPos();
   frame.width = options.width > 0.0f ? options.width : contentWidth();
   frame.padding = options.padding >= 0.0f ? options.padding : space(Space::L);
@@ -718,10 +714,6 @@ void ImGuiRenderer::beginSurface(const NodeCtx& ctx, const SurfaceOptions& optio
                                          : (options.shadow ? t.color.borderStrong
                                                            : t.color.border);
   impl_->surfaces.push_back(frame);
-  if (std::getenv("OPENUI_DEBUG_LAYOUT"))
-    std::fprintf(stderr, "BEGIN %s path=%s top=%.1f w=%.1f pad=%.1f minH=%.1f\n",
-                 frame.id.c_str(), frame.path.c_str(), frame.min.y, frame.width, frame.padding,
-                 frame.minHeight);
 
   ImGui::PushStyleColor(ImGuiCol_ChildBg, frame.fill);
   ImGui::PushStyleColor(ImGuiCol_Border, frame.border);
@@ -742,18 +734,11 @@ void ImGuiRenderer::endSurface() {
   Impl::SurfaceFrame frame = impl_->surfaces.back();
   impl_->surfaces.pop_back();
 
-  if (std::getenv("OPENUI_DEBUG_LAYOUT"))
-    std::fprintf(stderr, "END   %s path=%s y=%.1f minH=%.1f\n", frame.id.c_str(),
-                 frame.path.c_str(), ImGui::GetCursorScreenPos().y, frame.minHeight);
   if (frame.minHeight > 0.0f) {
     // Pad short surfaces up to the requested minimum so sibling cards line up.
     const float spacing = ImGui::GetStyle().ItemSpacing.y;
     const float used = ImGui::GetCursorScreenPos().y - frame.contentTop - spacing;
     const float pad = frame.minHeight - used - spacing;
-    if (std::getenv("OPENUI_DEBUG_LAYOUT"))
-      std::fprintf(stderr, "SURF %s minH=%.1f used=%.1f pad=%.1f top=%.1f y=%.1f\n",
-                   frame.id.c_str(), frame.minHeight, used, pad, frame.contentTop,
-                   ImGui::GetCursorScreenPos().y);
     if (pad > 0.0f) ImGui::Dummy(ImVec2(1.0f, pad));
   }
 
@@ -918,8 +903,13 @@ bool ImGuiRenderer::button(const std::string& label, const std::string& variant,
   const bool clicked = ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const ImVec4 current = held ? active : (hovered ? hover : fill);
+  // Tertiary buttons are quiet at rest but grow a hairline on hover, so the Reset-style
+  // action still reads as a target instead of plain caption text.
+  ImVec4 effectiveBorder = borderColor;
+  if (variant == "tertiary" && (hovered || held))
+    effectiveBorder = withAlpha(c.text, held ? 0.22f : 0.14f);
   drawRoundedRect(draw, origin, ImVec2(origin.x + buttonWidth, origin.y + height),
-                  radius(Radius::S), col(current), col(borderColor), t.borderWidth);
+                  radius(Radius::S), col(current), col(effectiveBorder), t.borderWidth);
   const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
   float textX = origin.x + (buttonWidth - textSize.x) * 0.5f;
   if (!iconName.empty()) {

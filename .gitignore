@@ -38,6 +38,9 @@ web-dist/
 *.jpeg
 *.bmp
 *.tga
+!demo/*.png
+!demo/*.jpg
+!demo/*.mp4
 
 # Local machine settings and secrets
 .env

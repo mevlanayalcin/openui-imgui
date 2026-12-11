@@ -6,6 +6,13 @@ Emscripten. A language runtime parses streamed OpenUI Lang, evaluates `$state`, 
 actions and functions, and hands the resulting tree to a renderer that paints all 86
 components of the standard library.
 
+- **Live WebGL2/WASM Studio:** https://mevlanayalcin.github.io/openui-imgui/
+- **Demo Video (52s real capture):** [demo/openui_imgui_demo.mp4](demo/openui_imgui_demo.mp4)
+
+![SaaS analytics with ImPlot charts](demo/02_saas_charts_dark.jpg)
+![Tokyo weekend planner with live Inspector](demo/01_tokyo_dark.jpg)
+![Pricing configurator in Light theme](demo/04_pricing_light.jpg)
+
 ## Architecture
 
 ```
@@ -145,7 +152,7 @@ Output (Release, emsdk):
 
 | File | Size |
 | --- | --- |
-| `openui_imgui_app.wasm` | 1 553 444 bytes |
+| `openui_imgui_app.wasm` | 1 554 466 bytes |
 | `openui_imgui_app.js` | 134 249 bytes |
 | `index.html` (shell `web/shell.html`) | 3 162 bytes |
 

@@ -53,6 +53,51 @@ void sectionLabel(const char* text) {
   ImGui::PopFont();
 }
 
+// Soft-wrap a source listing at word/comma boundaries and indent continuation lines so a
+// wrapped statement still reads as one statement instead of a run of new lines.
+std::vector<std::string> wrapSourceLines(const std::string& source, int columns) {
+  std::vector<std::string> lines;
+  columns = std::max(16, columns);
+  size_t cursor = 0;
+  while (cursor <= source.size()) {
+    const size_t newline = source.find('\n', cursor);
+    const std::string line =
+        source.substr(cursor, newline == std::string::npos ? std::string::npos : newline - cursor);
+    if (line.empty()) {
+      lines.emplace_back();
+    } else {
+      size_t start = 0;
+      int limit = columns;
+      while (true) {
+        const size_t remaining = line.size() - start;
+        if (static_cast<int>(remaining) <= limit) {
+          lines.push_back((start > 0 ? "    " : "") + line.substr(start));
+          break;
+        }
+        size_t end = start + static_cast<size_t>(limit);
+        size_t split = std::string::npos;
+        for (size_t index = end; index > start + 1; index--) {
+          const char c = line[index - 1];
+          if (c == ' ' || c == ',') {
+            split = index;
+            break;
+          }
+        }
+        if (split == std::string::npos) split = end;
+        std::string chunk = line.substr(start, split - start);
+        while (!chunk.empty() && chunk.back() == ' ') chunk.pop_back();
+        lines.push_back((start > 0 ? "    " : "") + chunk);
+        start = split;
+        while (start < line.size() && line[start] == ' ') start++;
+        limit = std::max(8, columns - 4);
+      }
+    }
+    if (newline == std::string::npos) break;
+    cursor = newline + 1;
+  }
+  return lines;
+}
+
 } // namespace
 
 StudioApp::StudioApp() : renderer_(imgui_ui::standardLibrary()) {}
@@ -462,9 +507,16 @@ void StudioApp::drawInspector(const ImVec2& size) {
   ImGui::BeginChild("##src", ImVec2(0, sourceHeight), ImGuiChildFlags_Borders);
   ImGui::PushFont(imgui_ui::font(imgui_ui::TextRole::Mono));
   ImGui::PushStyleColor(ImGuiCol_Text, palette.codeText);
-  ImGui::PushTextWrapPos(0.0f);
-  ImGui::TextUnformatted(source_.empty() ? "(streaming…)" : source_.c_str());
-  ImGui::PopTextWrapPos();
+  // A monospace cell has one advance width, so the wrap column count is exact. Leave room
+  // for the vertical scrollbar that the source listing grows once it overflows.
+  const float cellWidth = std::max(1.0f, ImGui::CalcTextSize("M").x);
+  const float available =
+      ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
+  const int columns = std::max(
+      16, static_cast<int>(std::floor(available / cellWidth)));
+  for (const std::string& line :
+       wrapSourceLines(source_.empty() ? std::string("(streaming…)") : source_, columns))
+    ImGui::TextUnformatted(line.c_str());
   ImGui::PopStyleColor();
   ImGui::PopFont();
   ImGui::EndChild();

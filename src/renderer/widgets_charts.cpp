@@ -473,7 +473,10 @@ void pieChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const N
   const std::string variant = enumProp(element, "variant", "pie");
   const bool donut = variant == "donut";
   const bool semi = enumProp(element, "appearance", "circular") == "semiCircular";
-  const float height = chartHeight(element, 200.0f);
+  // The pie API carries no height prop, so the default is tuned to the same card height as
+  // a 140px line/bar chart once the header and shell padding are accounted for. The legend
+  // sits beside the plot, so the square plot keeps its full requested height.
+  const float height = chartHeight(element, 148.0f);
 
   std::vector<const char*> names;
   std::vector<double> values;

@@ -5,8 +5,6 @@
 #include <imgui.h>
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -166,17 +164,25 @@ void stackWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
         cellsInLine++;
       }
     }
+    // `stretch` locks cards to a shared height; `center`/`end` need the line's height too so
+    // each control can settle on the same baseline. Both read the previous frame's line
+    // height, which keeps the layout stable instead of oscillating within one frame.
+    const bool crossAlign = align == "center" || align == "end";
+    const bool measureLine = align == "stretch" || crossAlign;
     std::vector<float> lineFloor(static_cast<size_t>(lineCount), 0.0f);
     std::vector<float> lineSettled(static_cast<size_t>(lineCount), 0.0f);
-    if (align == "stretch")
+    if (measureLine)
       for (int line = 0; line < lineCount; line++) {
         lineFloor[static_cast<size_t>(line)] =
             renderer.cachedMetric(rowHeightKey + "." + std::to_string(line), 0.0f);
         lineSettled[static_cast<size_t>(line)] = lineFloor[static_cast<size_t>(line)];
       }
 
-    // Cells are always anchored to the top of their line: a row of labelled controls reads
-    // as one straight baseline without measuring each cell's internals.
+    // Cells anchor to the top of their line unless the program asks for a cross-axis
+    // alignment: `start` (and `stretch`, where matching heights make the point moot) keeps
+    // the top edge, while `center` and `end` settle each control on the line's measured
+    // height. The previous frame's cell height drives the offset so a row of mixed-height
+    // controls (label + button vs. label + select) shares one baseline.
     const ImVec2 start = ImGui::GetCursorScreenPos();
     float y = start.y;
     float x = start.x + offset;
@@ -189,24 +195,28 @@ void stackWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
         x = start.x + offset;
         renderedLine = line;
       }
-      renderCellAt(renderer, ctx, items[index], x, y, width, "row." + std::to_string(index),
-                   lineFloor[static_cast<size_t>(line)]);
+      const std::string cellKey = rowHeightKey + ".cell." + std::to_string(index);
+      const float cellHeight = renderer.cachedMetric(cellKey, 0.0f);
+      const float lineHeightNow = lineSettled[static_cast<size_t>(line)];
+      float cellY = y;
+      if (crossAlign && cellHeight > 0.0f && lineHeightNow > cellHeight)
+        cellY += align == "center" ? (lineHeightNow - cellHeight) * 0.5f
+                                   : (lineHeightNow - cellHeight);
+      // Only `stretch` forces every cell to the shared height; `center`/`end` keep each
+      // cell's natural height and shift it inside the line instead.
+      const float cellMin = align == "stretch" ? lineFloor[static_cast<size_t>(line)] : 0.0f;
+      renderCellAt(renderer, ctx, items[index], x, cellY, width, "row." + std::to_string(index),
+                   cellMin);
+      const float measured = ImGui::GetItemRectSize().y;
+      renderer.setCachedMetric(cellKey, measured);
       lineSettled[static_cast<size_t>(line)] =
-          std::max(lineSettled[static_cast<size_t>(line)], ImGui::GetItemRectSize().y);
-      if (std::getenv("OPENUI_DEBUG_LAYOUT"))
-        std::fprintf(stderr,
-                     "CELL key=%s idx=%zu line=%d x=%.1f y=%.1f w=%.1f floor=%.1f cell=%.1f\n",
-                     rowHeightKey.c_str(), index, line, x, y, width,
-                     lineFloor[static_cast<size_t>(line)], ImGui::GetItemRectSize().y);
+          std::max(lineSettled[static_cast<size_t>(line)], measured);
       x += width + gap + extraGap;
     }
-    if (align == "stretch")
+    if (measureLine)
       for (int line = 0; line < lineCount; line++) {
         renderer.setCachedMetric(rowHeightKey + "." + std::to_string(line),
                                  lineSettled[static_cast<size_t>(line)]);
-        if (std::getenv("OPENUI_DEBUG_LAYOUT"))
-          std::fprintf(stderr, "ROW key=%s line=%d settled=%.1f\n", rowHeightKey.c_str(), line,
-                       lineSettled[static_cast<size_t>(line)]);
       }
     ImGui::SetCursorScreenPos(
         ImVec2(start.x, y + lineSettled[static_cast<size_t>(renderedLine)]));

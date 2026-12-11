@@ -91,7 +91,7 @@ budgetNote = Text("text", "Prices in JPY · updated 12 minutes ago", null, "text
 const char* const kSaas = R"OUI($quarter = "Q4 FY26"
 $region = "Global"
 
-root = Stack([header, filterRow, kpiRow, chartsRowOne, chartsRowTwo, signalsRow], "column", "m", "stretch", "start", false)
+root = Stack([header, filterRow, kpiRow, chartsRowOne, chartsRowTwo], "column", "m", "stretch", "start", false)
 
 header = CardHeader("Revenue and burn analytics", "ARR, retention and runway by quarter and region")
 
@@ -115,7 +115,6 @@ resetButton = Button("Reset", Action([@Reset($quarter), @Reset($region)]), "tert
 regionRevenue = $region == "EMEA" ? "€3.94M" : ($region == "APAC" ? "¥612M" : "$8.42M")
 regionBurn = $region == "EMEA" ? "€1.12M" : ($region == "APAC" ? "¥168M" : "$1.94M")
 regionGrowth = $region == "EMEA" ? 14.2 : ($region == "APAC" ? 21.6 : 18.4)
-regionNote = $region == "EMEA" ? "EMEA added 41 logos this quarter" : ($region == "APAC" ? "APAC self-serve activation is up 31%" : "Enterprise expansion carries global net new ARR")
 
 kpiRow = Stack([kpiRevenue, kpiNrr, kpiBurn, kpiRunway], "row", "m", "stretch", "start", true)
 kpiRevenue = MetricIndicatorInline(regionRevenue, "Net new ARR · " + $quarter + " · +" + regionGrowth + "%", trendUp)
@@ -158,26 +157,13 @@ pieCard = Card([pieHead, pieChart])
 pieHead = CardHeader("Spend mix", "Q4 FY26 operating spend")
 pieChart = PieChart(["R&D", "Sales", "G&A", "COGS"], [42, 26, 12, 20], "donut", "circular")
 
-signalsRow = Stack([perfCard, insightCard], "row", "m", "stretch", "start", true)
-perfCard = Card([perfHead, perfTable])
-perfHead = CardHeader("Segment performance", "Net new ARR and CAC payback")
-segmentNames = ["Enterprise", "Mid-market", "Self-serve", "Partner"]
-segmentArr = [5.2, 1.8, 0.9, 0.5]
-segmentPayback = [16, 11, 6, 19]
-perfTable = Table([Col("Segment", segmentNames), Col("Net new ARR (m)", segmentArr, "number"), Col("Payback (months)", segmentPayback, "number")])
-insightCard = Card([insightHead, insightCallout, insightList])
-insightHead = CardHeader("Signals", "What changed this quarter")
-insightCallout = Callout("info", $region + " pace", regionNote, null)
-insightList = ListBlock([ins1, ins2], "number", "default")
-ins1 = ListItem("Enterprise NRR 118.4%", "Expansion outpaces churn for a third quarter", null, "Ask for detail", @ToAssistant("Break down enterprise NRR by product line"))
-ins2 = ListItem("CAC payback 14 months", "Two months better than plan", null, "Model a scenario", @ToAssistant("Model a CAC payback scenario at 12 months"))
 trendUp = { direction: "up", value: 18.4 }
 )OUI";
 
 const char* const kIncident = R"OUI($acknowledged = false
 $mitigated = false
 
-root = Stack([header, banner, actionRow, impactCard, servicesCard, handoverCard], "column", "l", "stretch", "start", false)
+root = Stack([header, banner, actionRow, impactCard, servicesCard, handoverCard], "column", "m", "stretch", "start", false)
 
 header = InlineHeader("Incident war-room", "INC-4821 · Checkout latency · opened 14:02 UTC")
 
@@ -199,13 +185,12 @@ st1 = StepsItem("14:02 · Detected", "Alert: p99 latency above 3s for five minut
 st2 = StepsItem("14:09 · Triaged", "Suspect checkout-api v2.19.4 and its tax recalculation.")
 st3 = StepsItem("14:16 · Mitigating", "Rollback to v2.19.3 in progress across EU-West.")
 
-impactCard = Card([impactHead, impactTable, impactNote])
+impactCard = Card([impactHead, impactTable])
 impactHead = CardHeader("Impact by service", "Error rate and p99 latency, last 15 minutes")
 serviceNames = ["checkout-api", "payments", "cart", "search", "notifications"]
 serviceErrors = [3.1, 0.4, 0.2, 0.0, 0.0]
 serviceLatency = [4200, 610, 240, 180, 95]
 impactTable = Table([Col("Service", serviceNames), Col("Error rate %", serviceErrors, "number"), Col("p99 (ms)", serviceLatency, "number")])
-impactNote = Text("text", "checkout-api owns 84% of the error budget burn", null, "text", "sm")
 
 servicesCard = Card([servicesHead, servicesTable])
 servicesHead = CardHeader("Service owners", "Edit the status column, then publish")
@@ -329,7 +314,7 @@ iconButtonWidget = IconButton("Refresh", refreshIcon, null, "secondary", "small"
 refreshIcon = Icon("refresh", "actions")
 iconTextWidget = IconText(boltIcon, "info", "m", "Fast", "Sub-second streaming", true, "horizontal")
 boltIcon = Icon("zap", "energy")
-metricRow = Stack([calloutInfo, textCallout, calloutSuccess], "column", "s")
+metricRow = Stack([calloutInfo, textCallout, calloutSuccess], "row", "m", "stretch", "start", true)
 calloutInfo = Callout("info", "Heads up", "Callouts surface notable status without breaking the flow.", $showCallout)
 calloutSuccess = Callout("success", "Saved", "Your changes are live.", null)
 textCallout = TextCallout("warning", "Check the numbers", "Text callouts are a lighter, inline variant.")

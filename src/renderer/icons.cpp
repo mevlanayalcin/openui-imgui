@@ -369,24 +369,26 @@ void pauseIcon(const Pen& p) {
   p.line(0.64f, 0.20f, 0.64f, 0.80f);
 }
 
-// Circular "refresh" arrow: a 280-degree ring around the centre with a filled arrowhead on
-// the clockwise tangent at its end. Every vertex stays inside 0.44 of the 1x1 box, so the
-// glyph keeps its shape even when drawn at 13-15px inside an icon button.
+// Two opposing arcs with solid arrowheads: the familiar refresh cycle instead of a nearly
+// closed ring, whose thin gap read as a stray arc at icon-button sizes. Vertices stay inside
+// 0.47 of the 1x1 box so the glyph survives 13-17px rendering.
 void refreshIcon(const Pen& p) {
-  constexpr float kRadius = 0.33f;
-  const float start = -20.0f * kDeg; // upper right
-  const float sweep = 280.0f * kDeg;
-  p.arc(0.5f, 0.5f, kRadius, start, start + sweep);
-  const float tip = start + sweep;
-  const float nx = std::cos(tip);
-  const float ny = std::sin(tip);
-  const float tx = -ny; // tangent along the sweep direction
-  const float ty = nx;
-  const float px = 0.5f + kRadius * nx;
-  const float py = 0.5f + kRadius * ny;
-  p.triangle(px + tx * 0.14f, py + ty * 0.14f,
-             px - tx * 0.09f + nx * 0.11f, py - ty * 0.09f + ny * 0.11f,
-             px - tx * 0.09f - nx * 0.11f, py - ty * 0.09f - ny * 0.11f);
+  constexpr float kRadius = 0.31f;
+  constexpr float kSweep = 128.0f * kDeg;
+  const float starts[] = {40.0f * kDeg, 220.0f * kDeg};
+  for (float start : starts) {
+    const float end = start + kSweep;
+    p.arc(0.5f, 0.5f, kRadius, start, end);
+    const float nx = std::cos(end);
+    const float ny = std::sin(end);
+    const float tx = -ny; // tangent along the sweep direction
+    const float ty = nx;
+    const float px = 0.5f + kRadius * nx;
+    const float py = 0.5f + kRadius * ny;
+    p.triangle(px + tx * 0.16f, py + ty * 0.16f,
+               px + nx * 0.11f, py + ny * 0.11f,
+               px - nx * 0.11f, py - ny * 0.11f);
+  }
 }
 
 void downloadIcon(const Pen& p) {
