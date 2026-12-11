@@ -121,7 +121,12 @@ void StudioApp::loadPreset(int index, bool stream) {
     status_ = "Streaming preset · 0 / " + formatInteger((long long)fullSource_.size()) + " chars";
   }
   prompt_ = openui::app::presetExamplePrompt(preset_);
-  logEvent("preset", openui::app::presetTitle(preset_));
+  // init() mounts the default preset and the host then selects the requested one, so loading
+  // the same preset twice is routine: only a real switch earns a log line.
+  if (loggedPreset_ != preset_) {
+    loggedPreset_ = preset_;
+    logEvent("preset", openui::app::presetTitle(preset_));
+  }
 }
 
 void StudioApp::mountCurrent(bool streaming) {
@@ -333,7 +338,8 @@ void StudioApp::drawCommandBar() {
   ImGui::SameLine(0.0f, 10.0f);
   drawBadge("native", palette.accent, palette.accentSoft);
   ImGui::SameLine(0.0f, 16.0f);
-  ImGui::SetNextItemWidth(228.0f);
+  // Wide enough for "5 · Streaming & reactive stress" plus the combo arrow.
+  ImGui::SetNextItemWidth(272.0f);
   const std::string current = formatInteger(preset_) + " · " + openui::app::presetTitle(preset_);
   if (ImGui::BeginCombo("##preset", current.c_str())) {
     for (int index = 0; index < openui::app::presetCount(); index++) {
@@ -357,7 +363,7 @@ void StudioApp::drawCommandBar() {
                      telemetry.c_str());
 
   // ── Row 2: prompt, send, replay, speed, theme, inspector, API ──
-  const float reserved = 690.0f;
+  const float reserved = 762.0f;
   const float promptWidth =
       std::max(200.0f, std::min(560.0f, ImGui::GetContentRegionAvail().x - reserved));
   ImGui::SetNextItemWidth(promptWidth);
@@ -373,13 +379,17 @@ void StudioApp::drawCommandBar() {
   if (ImGui::Button("Replay Stream", ImVec2(126.0f, 0.0f))) replayStream();
   ImGui::EndDisabled();
   ImGui::SameLine(0.0f, 12.0f);
-  ImGui::SetNextItemWidth(120.0f);
-  if (ImGui::SliderFloat("##speed", &streamSpeed_, 0.0f, 3000.0f, "%.0f c/s",
+  ImGui::SetNextItemWidth(112.0f);
+  // No label inside the slider: the thumb would otherwise sit on top of the readout.
+  if (ImGui::SliderFloat("##speed", &streamSpeed_, 0.0f, 3000.0f, "",
                          ImGuiSliderFlags_AlwaysClamp))
     setStreamSpeed(streamSpeed_);
   if (ImGui::IsItemHovered())
     ImGui::SetTooltip("Simulated streaming speed in characters per second.\n0 renders the preset instantly.");
   ImGui::SameLine(0.0f, 8.0f);
+  drawBadge(formatInteger(static_cast<long long>(streamSpeed_)) + " c/s", palette.textMuted,
+            palette.neutralSoft);
+  ImGui::SameLine(0.0f, 10.0f);
   if (ImGui::Button(theme_ == imgui_ui::ThemeMode::Dark ? "Light" : "Dark", ImVec2(64.0f, 0.0f)))
     setTheme(theme_ == imgui_ui::ThemeMode::Dark ? imgui_ui::ThemeMode::Light
                                                  : imgui_ui::ThemeMode::Dark);

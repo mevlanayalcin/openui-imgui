@@ -150,23 +150,41 @@ inline std::string formatCompact(double value) {
   return formatNumber(value, absolute < 10.0 ? 1 : 0);
 }
 
-// "email-alerts" -> "Email alerts"; used when a data descriptor only carries a field name.
+// "email-alerts" -> "Email alerts", "api_access" -> "API Access"; used when a data
+// descriptor only carries a field name.
 inline std::string humanize(const std::string& text) {
+  // Field names spell well-known initialisms in lower case ("sso_enabled"); they read as
+  // labels only when the token keeps its capitals.
+  static const char* const kAcronyms[] = {"api", "sso", "url", "sql",
+                                          "cpu", "gpu", "sla", "id"};
   std::string out;
   out.reserve(text.size());
-  bool capitalize = true;
-  for (char c : text) {
-    if (c == '-' || c == '_') {
-      if (!out.empty() && out.back() != ' ') out.push_back(' ');
-      capitalize = true;
+  size_t index = 0;
+  while (index < text.size()) {
+    const char c = text[index];
+    if (c == '-' || c == '_' || c == ' ') {
+      index++;
       continue;
     }
-    if (capitalize) {
-      out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
-      capitalize = false;
+    size_t end = index;
+    while (end < text.size() && text[end] != '-' && text[end] != '_' && text[end] != ' ') end++;
+    std::string token = text.substr(index, end - index);
+    index = end;
+    if (!out.empty()) out.push_back(' ');
+    std::string lowered;
+    lowered.reserve(token.size());
+    for (char letter : token)
+      lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(letter))));
+    bool acronym = false;
+    for (const char* candidate : kAcronyms)
+      if (lowered == candidate) acronym = true;
+    if (acronym) {
+      for (char& letter : token)
+        letter = static_cast<char>(std::toupper(static_cast<unsigned char>(letter)));
     } else {
-      out.push_back(c);
+      token[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(token[0])));
     }
+    out += token;
   }
   return out;
 }
@@ -183,6 +201,43 @@ inline float intrinsicWidth(ImGuiRenderer& renderer, const ElementNode& element)
     pushFont(TextRole::Body);
     const float width = ImGui::CalcTextSize(value.c_str()).x + space(Space::S) * 2.0f;
     popFont();
+    // A paragraph keeps a readable measure instead of collapsing to one long line.
+    if (type == "TextContent") return std::min(available, std::max(240.0f, std::min(width, 420.0f)));
+    return std::min(available, width);
+  }
+  if (type == "IconText") {
+    const std::string title = propString(element, "title");
+    const std::string subtitle = propString(element, "subtitle");
+    pushFont(TextRole::Body);
+    float width = ImGui::CalcTextSize(title.c_str()).x;
+    popFont();
+    pushFont(TextRole::Small);
+    width = std::max(width, ImGui::CalcTextSize(subtitle.c_str()).x);
+    popFont();
+    return std::min(available, width + 32.0f + space(Space::S) * 2.0f);
+  }
+  if (type == "TagBlock") {
+    float width = 0.0f;
+    if (const Value* tags = propOf(element, "tags")) {
+      pushFont(TextRole::Small);
+      for (const auto& tag : asStrings(*tags))
+        width += ImGui::CalcTextSize(tag.c_str()).x + 14.0f + space(Space::XS) + 2.0f;
+      popFont();
+    }
+    return std::min(available, width);
+  }
+  if (type == "Chips") {
+    float width = 0.0f;
+    if (const Value* items = propOf(element, "items")) {
+      pushFont(TextRole::Small);
+      for (const auto& item : asList(*items)) {
+        const ElementNode* chip = asElement(item);
+        if (!chip) continue;
+        width += ImGui::CalcTextSize(propString(*chip, "label", propString(*chip, "value")).c_str()).x +
+                 24.0f + space(Space::XS) + 2.0f;
+      }
+      popFont();
+    }
     return std::min(available, width);
   }
   if (type == "Button" || type == "FollowUpItem") {
@@ -196,7 +251,13 @@ inline float intrinsicWidth(ImGuiRenderer& renderer, const ElementNode& element)
     return propNumber(element, "size", 20.0) + space(Space::S);
   }
   if (type == "IconButton") {
-    return propNumber(element, "size", 30.0) + 4.0f;
+    // IconButton sizes are enum strings, not pixels, so propNumber() would always miss.
+    const std::string size = enumProp(element, "size", "medium");
+    const float box = size == "extra-small" ? 24.0f
+                      : size == "small"   ? 28.0f
+                      : size == "large"   ? 40.0f
+                                          : 32.0f;
+    return box + 6.0f;
   }
   if (type == "Image" || type == "ImageBlock" || type == "ImageText" || type == "ImageTextLarge" ||
       type == "VisualCardItem") {

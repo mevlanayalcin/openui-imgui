@@ -212,6 +212,10 @@ public:
   // Deferred measurement cache: last frame's height of a row/cell, keyed by idPath.
   float cachedMetric(const std::string& key, float fallback = 0.0f) const;
   void setCachedMetric(const std::string& key, float value);
+  // Height a row cell settled on last frame. The first surface opened inside the cell pads
+  // itself to that height so sibling cards share one bottom edge.
+  void pushRowCellHeight(float height);
+  void popRowCellHeight();
 
   // ── Children traversal (used by every container widget) ──
   void renderNode(const Value& value, const NodeCtx& parent, const std::string& slot);

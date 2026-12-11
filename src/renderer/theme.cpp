@@ -284,22 +284,25 @@ void styleImPlot(const DesignTokens& t) {
   style.MinorTickSize = ImVec2(1, 1);
   style.MajorGridSize = ImVec2(1, 1);
   style.MinorGridSize = ImVec2(1, 1);
-  style.PlotPadding = ImVec2(space(Space::S), space(Space::S));
-  style.LabelPadding = ImVec2(space(Space::XS), space(Space::XS));
-  style.LegendPadding = ImVec2(space(Space::S), space(Space::XS) + 2.0f);
-  style.LegendInnerPadding = ImVec2(space(Space::XS), space(Space::XS) - 1.0f);
-  style.LegendSpacing = ImVec2(space(Space::S), 2.0f);
+  // Plot chrome stays lean: every pixel taken by padding is a pixel the data loses.
+  style.PlotPadding = ImVec2(space(Space::XS) + 2.0f, space(Space::XS) + 2.0f);
+  style.LabelPadding = ImVec2(space(Space::XS) - 1.0f, space(Space::XS) - 1.0f);
+  style.LegendPadding = ImVec2(space(Space::XS) + 2.0f, space(Space::XS) - 1.0f);
+  style.LegendInnerPadding = ImVec2(space(Space::XS), 1.0f);
+  style.LegendSpacing = ImVec2(space(Space::S), 1.0f);
   style.MousePosPadding = ImVec2(space(Space::S), space(Space::S));
   style.AnnotationPadding = ImVec2(2, 2);
   style.FitPadding = ImVec2(0.1f, 0.1f);
   style.PlotDefaultSize = ImVec2(-1, 220);
   style.PlotMinSize = ImVec2(120, 60);
 
+  // Defaults only: every multi-series widget pushes its own palette colour per series
+  // (SetNextFillStyle / PushStyleColor), so these never collapse series onto one hue.
   ImVec4* colors = style.Colors;
-  colors[ImPlotCol_Line] = c.accent;
-  colors[ImPlotCol_Fill] = withAlpha(c.accent, 0.28f);
-  colors[ImPlotCol_MarkerOutline] = c.accent;
-  colors[ImPlotCol_MarkerFill] = c.accent;
+  colors[ImPlotCol_Line] = c.series[0];
+  colors[ImPlotCol_Fill] = withAlpha(c.series[0], 0.28f);
+  colors[ImPlotCol_MarkerOutline] = c.series[0];
+  colors[ImPlotCol_MarkerFill] = c.series[0];
   colors[ImPlotCol_ErrorBar] = c.textMuted;
   colors[ImPlotCol_FrameBg] = c.surface;
   colors[ImPlotCol_PlotBg] = c.surface;
@@ -413,10 +416,15 @@ bool loadFonts(float baseSize) {
        "/System/Library/Fonts/Menlo.ttc",
        "C:/Windows/Fonts/consola.ttf"});
 
+  // Latin plus the few typographic glyphs the presets use (en/em dash, ellipsis, arrows,
+  // check mark); without these ranges they rasterise as '?'.
+  static const ImWchar glyphRanges[] = {0x0020, 0x00FF, 0x2013, 0x2014, 0x2026, 0x2026,
+                                        0x2190, 0x2193, 0x2713, 0x2713, 0};
   const float scale = std::max(0.75f, baseSize / 15.0f);
   auto addFont = [&](const std::string& path, float size) -> ImFont* {
     if (path.empty()) return nullptr;
-    return io.Fonts->AddFontFromFileTTF(path.c_str(), std::round(size * scale));
+    return io.Fonts->AddFontFromFileTTF(path.c_str(), std::round(size * scale), nullptr,
+                                        glyphRanges);
   };
 
   if (regular.empty()) {

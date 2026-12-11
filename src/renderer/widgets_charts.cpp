@@ -28,12 +28,110 @@ using detail::formatCompact;
 using detail::formatNumber;
 using detail::toneColor;
 
-constexpr float kDefaultHeight = 220.0f;
+constexpr float kDefaultHeight = 210.0f;
+
+// Legends sit above the plot frame instead of floating over the data: a horizontal
+// outside legend reserves its own band, so Q3 bars and the burn area stay unobstructed.
+constexpr ImPlotLegendFlags kOutsideLegend = static_cast<ImPlotLegendFlags>(
+    ImPlotLegendFlags_Horizontal | ImPlotLegendFlags_Outside | ImPlotLegendFlags_NoButtons);
+
+// Fraction of the peak added above the tallest bar so markers, inlay labels and the next
+// round Y tick never touch it: a peak of 8.4 lifts the axis to 10.5, which leaves the "10"
+// gridline clear above the Q4 bar.
+constexpr double kHeadroom = 0.25;
 
 struct SeriesData {
   std::string name;
   std::vector<double> values;
 };
+
+// Value extents across every series, used to lock the value axis with breathing room.
+struct ValueExtents {
+  bool valid = false;
+  double minimum = 0.0;
+  double maximum = 0.0;
+};
+
+void includeValue(ValueExtents& extents, double value) {
+  if (!std::isfinite(value)) return;
+  if (!extents.valid) {
+    extents.valid = true;
+    extents.minimum = value;
+    extents.maximum = value;
+    return;
+  }
+  extents.minimum = std::min(extents.minimum, value);
+  extents.maximum = std::max(extents.maximum, value);
+}
+
+ValueExtents seriesExtents(const std::vector<SeriesData>& series) {
+  ValueExtents extents;
+  for (const auto& entry : series)
+    for (double value : entry.values) includeValue(extents, value);
+  return extents;
+}
+
+// Bars always grow from zero, so the floor is pinned at 0 for non-negative data and the
+// ceiling keeps a quarter of the peak as headroom, or a quarter of the data span when the
+// series do not start near zero.
+bool lockValueAxis(const ValueExtents& extents, double& low, double& high) {
+  if (!extents.valid) return false;
+  const double span = extents.maximum - extents.minimum;
+  const double padded = span > 1e-9 ? extents.maximum + span * 0.25 : 0.0;
+  low = extents.minimum >= 0.0 ? 0.0 : extents.minimum * (1.0 + kHeadroom * 0.6);
+  high = extents.maximum <= 0.0 ? 0.0
+                                : std::max(extents.maximum * (1.0 + kHeadroom), padded);
+  if (high - low < 1e-9) return false;
+  return true;
+}
+
+// Lines and areas keep their own data floor (a growth curve should read as growth) with a
+// slice of padding on both ends. The ceiling gets more room than the floor so the next
+// round tick label always lands above the tallest point instead of clipping into it.
+bool padValueAxis(const ValueExtents& extents, double& low, double& high) {
+  if (!extents.valid) return false;
+  const double span = extents.maximum - extents.minimum;
+  const double pad = span > 1e-9 ? span : std::max(1.0, std::fabs(extents.maximum) * 0.1);
+  low = extents.minimum - pad * 0.10;
+  high = span > 1e-9 ? extents.maximum + span * 0.25 : extents.maximum * 1.25;
+  if (high - low < 1e-9) return false;
+  return true;
+}
+
+// Nearest 1/2/5 x 10^n step at or below `target`, so a handful of labels stays integral.
+double niceStepAtMost(double target) {
+  if (!(target > 1e-12)) return 1.0;
+  const double magnitude = std::pow(10.0, std::floor(std::log10(target)));
+  const double normalized = target / magnitude;
+  const double mantissa = normalized >= 5.0 ? 5.0 : normalized >= 2.0 ? 2.0 : 1.0;
+  return mantissa * magnitude;
+}
+
+// Next step up the 1/2/5 ladder, used when a step would produce more labels than fit.
+double nextNiceStep(double step) {
+  const double magnitude = std::pow(10.0, std::floor(std::log10(step)));
+  const double normalized = step / magnitude;
+  if (normalized < 1.5) return 2.0 * magnitude;
+  if (normalized < 3.5) return 5.0 * magnitude;
+  return 10.0 * magnitude;
+}
+
+// Explicit value-axis ticks. ImPlot's own locator can settle on a step whose topmost label
+// (8 for a peak of 8.4) sits level with the tallest bar; a fixed step derived from the
+// locked range keeps the last tick above the data and the labels spaced out.
+std::vector<double> axisTicks(double low, double high) {
+  std::vector<double> ticks;
+  double step = niceStepAtMost((high - low) / 6.0);
+  for (int attempt = 0; attempt < 4; attempt++) {
+    ticks.clear();
+    const double first = std::ceil(low / step - 1e-9) * step;
+    for (double value = first; value <= high + step * 1e-6; value += step)
+      ticks.push_back(std::fabs(value) < 1e-9 ? 0.0 : value);
+    if (ticks.size() <= 10) break;
+    step = nextNiceStep(step);
+  }
+  return ticks;
+}
 
 std::vector<SeriesData> readSeries(const ElementNode& element) {
   std::vector<SeriesData> series;
@@ -107,46 +205,121 @@ void barChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const N
   const bool stacked = enumProp(element, "variant", "grouped") == "stacked";
   const std::string xLabel = propString(element, "xLabel");
   const std::string yLabel = propString(element, "yLabel");
-  const float height = chartHeight(element, horizontal ? 240.0f : kDefaultHeight);
+  const float height = chartHeight(element, horizontal ? 220.0f : kDefaultHeight);
+  const int count = static_cast<int>(labels.size());
+  const double lastIndex = static_cast<double>(count) - 1.0;
 
   std::vector<const char*> names;
   names.reserve(series.size());
   for (const auto& entry : series) names.push_back(entry.name.c_str());
-  std::vector<double> values;
-  values.reserve(series.size() * labels.size());
-  for (size_t item = 0; item < labels.size(); item++) {
-    for (size_t group = 0; group < series.size(); group++) {
-      values.push_back(item < series[group].values.size() ? series[group].values[item] : 0.0);
-    }
-  }
   std::vector<const char*> labelPointers;
   labelPointers.reserve(labels.size());
   for (const auto& label : labels) labelPointers.push_back(label.c_str());
 
+  // Category positions and, for the stacked variant, the running top of each segment.
+  std::vector<std::vector<double>> values(series.size(), std::vector<double>(labels.size(), 0.0));
+  std::vector<std::vector<double>> tops(series.size(), std::vector<double>(labels.size(), 0.0));
+  for (size_t group = 0; group < series.size(); group++) {
+    double running = 0.0;
+    for (size_t index = 0; index < labels.size(); index++) {
+      const double value =
+          index < series[group].values.size() ? series[group].values[index] : 0.0;
+      values[group][index] = value;
+      running += std::max(0.0, value);
+      tops[group][index] = running;
+    }
+  }
+
   chartShell(renderer, ctx, "##bars", height, ImPlotFlags_None, [&] {
+    const int seriesCount = static_cast<int>(series.size());
+    double low = 0.0;
+    double high = 0.0;
+    const bool lockValue = !horizontal && lockValueAxis(seriesExtents(series), low, high);
     if (horizontal) {
       ImPlot::SetupAxes(yLabel.empty() ? nullptr : yLabel.c_str(),
                         xLabel.empty() ? nullptr : xLabel.c_str(), ImPlotAxisFlags_AutoFit,
-                        ImPlotAxisFlags_AutoFit);
-      ImPlot::SetupAxisTicks(ImAxis_Y1, 0, static_cast<double>(labels.size()) - 1.0,
-                             static_cast<int>(labels.size()), labelPointers.data(), true);
+                        ImPlotAxisFlags_NoGridLines);
+      ImPlot::SetupAxisLimits(ImAxis_Y1, -0.6, lastIndex + 0.6, ImPlotCond_Always);
+      ImPlot::SetupAxisTicks(ImAxis_Y1, 0, lastIndex, count, labelPointers.data(), false);
     } else {
+      // The category axis auto-fits to the bar extents (its grid marks the group
+      // boundaries); the value axis is locked to the data plus headroom so the tallest
+      // bar never touches the top frame.
       ImPlot::SetupAxes(xLabel.empty() ? nullptr : xLabel.c_str(),
                         yLabel.empty() ? nullptr : yLabel.c_str(), ImPlotAxisFlags_AutoFit,
-                        ImPlotAxisFlags_AutoFit);
-      ImPlot::SetupAxisTicks(ImAxis_X1, 0, static_cast<double>(labels.size()) - 1.0,
-                             static_cast<int>(labels.size()), labelPointers.data(), true);
+                        lockValue ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit);
+      ImPlot::SetupAxisTicks(ImAxis_X1, 0, lastIndex, count, labelPointers.data(), false);
+      if (lockValue) {
+        ImPlot::SetupAxisLimits(ImAxis_Y1, low, high, ImPlotCond_Always);
+        const std::vector<double> ticks = axisTicks(low, high);
+        if (!ticks.empty())
+          ImPlot::SetupAxisTicks(ImAxis_Y1, ticks.data(), static_cast<int>(ticks.size()),
+                                 nullptr, false);
+      }
     }
-    if (series.size() > 1)
-      ImPlot::SetupLegend(ImPlotLocation_North, ImPlotLegendFlags_Horizontal |
-                                                    ImPlotLegendFlags_NoButtons);
-    ImPlot::PushColormap(seriesColormapName());
-    ImPlotBarGroupsFlags flags = ImPlotBarGroupsFlags_None;
-    if (horizontal) flags |= ImPlotBarGroupsFlags_Horizontal;
-    if (stacked) flags |= ImPlotBarGroupsFlags_Stacked;
-    ImPlot::PlotBarGroups(names.data(), values.data(), static_cast<int>(series.size()),
-                          static_cast<int>(labels.size()), 0.72, 0.0, flags);
-    ImPlot::PopColormap();
+    ImPlot::SetupLegend(ImPlotLocation_North, kOutsideLegend);
+
+    const double groupSize = 0.72;
+    if (stacked) {
+      // Paint from the top segment down: each lower series is drawn afterwards and covers
+      // the base of the taller bars, so the result reads as a proper stacked bar while
+      // every series keeps its own palette colour.
+      for (int group = seriesCount - 1; group >= 0; group--) {
+        ImPlot::SetNextFillStyle(seriesColor(group), 1.0f);
+        ImPlot::SetNextLineStyle(seriesColor(group), 1.5f);
+        if (horizontal) {
+          std::vector<double> positions(labels.size());
+          for (size_t index = 0; index < labels.size(); index++)
+            positions[index] = static_cast<double>(index);
+          ImPlot::PlotBars(names[static_cast<size_t>(group)], tops[static_cast<size_t>(group)].data(),
+                           positions.data(), count, groupSize, ImPlotBarsFlags_Horizontal);
+        } else {
+          std::vector<double> positions(labels.size());
+          for (size_t index = 0; index < labels.size(); index++)
+            positions[index] = static_cast<double>(index);
+          ImPlot::PlotBars(names[static_cast<size_t>(group)], positions.data(),
+                           tops[static_cast<size_t>(group)].data(), count, groupSize);
+        }
+      }
+      return;
+    }
+
+    const double subSize = groupSize / static_cast<double>(seriesCount);
+    for (int group = 0; group < seriesCount; group++) {
+      const double subShift =
+          (static_cast<double>(group) + 0.5) * subSize - groupSize * 0.5;
+      std::vector<double> xs(labels.size());
+      for (size_t index = 0; index < labels.size(); index++)
+        xs[index] = static_cast<double>(index) + subShift;
+      ImPlot::SetNextFillStyle(seriesColor(group), 0.90f);
+      ImPlot::SetNextLineStyle(seriesColor(group), 1.5f);
+      if (horizontal)
+        ImPlot::PlotBars(names[static_cast<size_t>(group)],
+                         values[static_cast<size_t>(group)].data(), xs.data(), count, subSize,
+                         ImPlotBarsFlags_Horizontal);
+      else
+        ImPlot::PlotBars(names[static_cast<size_t>(group)], xs.data(),
+                         values[static_cast<size_t>(group)].data(), count, subSize);
+    }
+
+    // Small grouped charts carry their values above the bars: readable at a glance and it
+    // keeps the plot from reading as an empty frame on sparse data.
+    if (!horizontal && seriesCount == 1 && count <= 10) {
+      ImPlot::PushStyleColor(ImPlotCol_InlayText, tokens().color.textMuted);
+      pushFont(TextRole::XSmall);
+      for (int group = 0; group < seriesCount; group++) {
+        const double subShift = (static_cast<double>(group) + 0.5) * subSize - groupSize * 0.5;
+        for (int index = 0; index < count; index++) {
+          const double value = values[static_cast<size_t>(group)][static_cast<size_t>(index)];
+          if (value == 0.0) continue;
+          const std::string label = formatCompact(value);
+          ImPlot::PlotText(label.c_str(), static_cast<double>(index) + subShift, value,
+                           ImVec2(0.0f, -9.0f));
+        }
+      }
+      popFont();
+      ImPlot::PopStyleColor();
+    }
   });
 }
 
@@ -197,21 +370,31 @@ void lineChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const 
 
   chartShell(renderer, ctx, area ? "##area" : "##line", height,
              ImPlotFlags_Crosshairs, [&] {
+               const bool categorical = !labels.empty();
+               double low = 0.0;
+               double high = 0.0;
+               const bool padValue = padValueAxis(seriesExtents(series), low, high);
                ImPlot::SetupAxes(xLabel.empty() ? nullptr : xLabel.c_str(),
                                  yLabel.empty() ? nullptr : yLabel.c_str(),
-                                 ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-               if (!labels.empty()) {
+                                 categorical ? ImPlotAxisFlags_NoGridLines
+                                             : ImPlotAxisFlags_AutoFit,
+                                 padValue ? ImPlotAxisFlags_None : ImPlotAxisFlags_AutoFit);
+               if (categorical) {
+                 // Custom category labels replace the numeric ticks entirely; keeping the
+                 // default ticks would paint 0, 1, 2 on top of Jan, Feb, Mar.
                  std::vector<const char*> labelPointers;
                  labelPointers.reserve(labels.size());
                  for (const auto& label : labels) labelPointers.push_back(label.c_str());
+                 ImPlot::SetupAxisLimits(ImAxis_X1, -0.35,
+                                         static_cast<double>(labels.size()) - 0.65,
+                                         ImPlotCond_Always);
                  ImPlot::SetupAxisTicks(ImAxis_X1, 0,
                                         static_cast<double>(labels.size()) - 1.0,
                                         static_cast<int>(labels.size()), labelPointers.data(),
-                                        true);
+                                        false);
                }
-               if (series.size() > 1)
-                 ImPlot::SetupLegend(ImPlotLocation_North,
-                                     ImPlotLegendFlags_Horizontal | ImPlotLegendFlags_NoButtons);
+               if (padValue) ImPlot::SetupAxisLimits(ImAxis_Y1, low, high, ImPlotCond_Always);
+               ImPlot::SetupLegend(ImPlotLocation_North, kOutsideLegend);
                for (size_t index = 0; index < series.size(); index++) {
                  const std::vector<double>& values = series[index].values;
                  if (values.empty()) continue;
@@ -290,7 +473,7 @@ void pieChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const N
   const std::string variant = enumProp(element, "variant", "pie");
   const bool donut = variant == "donut";
   const bool semi = enumProp(element, "appearance", "circular") == "semiCircular";
-  const float height = chartHeight(element, 260.0f);
+  const float height = chartHeight(element, 200.0f);
 
   std::vector<const char*> names;
   std::vector<double> values;
@@ -306,68 +489,135 @@ void pieChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const N
     return;
   }
 
-  chartShell(renderer, ctx, "##pie", height,
-             ImPlotFlags_Equal | ImPlotFlags_NoLegend | ImPlotFlags_NoFrame, [&] {
-               ImPlot::SetupAxes(nullptr, nullptr, ImPlotAxisFlags_NoDecorations,
-                                 ImPlotAxisFlags_NoDecorations);
-               ImPlot::PushColormap(seriesColormapName());
-               ImDrawList* draw = ImPlot::GetPlotDrawList();
-               const ImVec2 plotPos = ImPlot::GetPlotPos();
-               const ImVec2 plotSize = ImPlot::GetPlotSize();
-               if (semi) draw->PushClipRect(plotPos, ImVec2(plotPos.x + plotSize.x,
-                                                            plotPos.y + plotSize.y * 0.55f),
-                                            true);
-               ImPlot::PlotPieChart(names.data(), values.data(), static_cast<int>(slices.size()),
-                                    0.5, 0.5, semi ? 0.68 : 0.44, "%.0f", 90.0);
-               if (semi) draw->PopClipRect();
-               if (donut) {
-                 const ImVec2 center = ImPlot::PlotToPixels(0.5, 0.5);
-                 const float radius = std::min(plotSize.x, plotSize.y) * 0.44f * 0.55f;
-                 if (radius > 1.0f) {
-                   draw->AddCircleFilled(center, radius, col(tokens().color.surface), 64);
-                   draw->AddCircle(center, radius, col(tokens().color.border), 64, 1.0f);
-                   pushFont(TextRole::H2);
-                   const std::string totalText = formatCompact(total);
-                   const ImVec2 textSize = ImGui::CalcTextSize(totalText.c_str());
-                   draw->AddText(ImVec2(center.x - textSize.x * 0.5f,
-                                        center.y - textSize.y * 0.5f),
-                                 col(tokens().color.text), totalText.c_str());
-                   popFont();
-                 }
-               }
-               ImPlot::PopColormap();
-             });
-
-  // Legend row with values and percentages.
-  renderer.spacer(Space::S);
-  const float startX = ImGui::GetCursorScreenPos().x;
-  float x = startX;
-  float y = ImGui::GetCursorScreenPos().y;
+  // Legend entries ("R&D 42%") stack in a column beside the donut instead of under it: the
+  // plot keeps a square-ish left column and the legend uses the right one, so a pie card
+  // matches the height of the chart card beside it and never spills past its own bottom.
+  const float swatchSlot = 13.0f;
+  const float legendLine = lineHeight(TextRole::XSmall);
+  const float legendLeading = 4.0f;
+  std::vector<std::string> legendText;
+  legendText.reserve(slices.size());
+  pushFont(TextRole::XSmall);
   for (size_t index = 0; index < slices.size(); index++) {
-    const std::string label = slices[index].first;
-    const double percent = std::max(0.0, slices[index].second) / total * 100.0;
-    char buffer[96];
-    std::snprintf(buffer, sizeof(buffer), "%s  %.0f%%", label.c_str(), percent);
-    pushFont(TextRole::XSmall);
-    const float width = ImGui::CalcTextSize(buffer).x;
-    if (x > startX && x + width + 14.0f > startX + renderer.contentWidth()) {
-      x = startX;
-      y += lineHeight(TextRole::XSmall) + 4.0f;
-    }
-    renderer.drawList()->AddCircleFilled(ImVec2(x + 4.0f, y + 7.0f), 3.5f,
-                                         col(seriesColor(static_cast<int>(index))));
-    renderer.drawList()->AddText(ImVec2(x + 12.0f, y), col(tokens().color.textMuted), buffer);
-    popFont();
-    x += width + 20.0f;
+    char buffer[128];
+    const double percent = values[index] / total * 100.0;
+    std::snprintf(buffer, sizeof(buffer), "%s  %.0f%%", slices[index].first.c_str(), percent);
+    legendText.emplace_back(buffer);
   }
-  ImGui::SetCursorScreenPos(ImVec2(startX, y + lineHeight(TextRole::XSmall) + 4.0f));
-  ImGui::Dummy(ImVec2(renderer.contentWidth(), 0.0f));
+  popFont();
+
+  const float legendHeight = static_cast<float>(legendText.size()) * legendLine +
+                             static_cast<float>(legendText.size() - 1) * legendLeading;
+
+  SurfaceOptions options;
+  options.padding = space(Space::S);
+  options.radius = radius(Radius::M);
+  options.fill = tokens().color.surface;
+  renderer.beginSurface(ctx, options);
+  const float contentWidth = renderer.contentWidth();
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  // The surface padding already frames the plot, so the plot column stops short of it and
+  // the card keeps exactly the requested height.
+  const float plotHeight = std::max(96.0f, height - space(Space::S) * 2.0f);
+  const float legendColumn = std::max(96.0f, contentWidth * 0.42f);
+  const float plotColumn = std::max(120.0f, contentWidth - legendColumn - space(Space::S));
+
+  renderer.pushWidth(plotColumn);
+  if (ImPlot::BeginPlot("##pie", ImVec2(plotColumn, plotHeight),
+                        ImPlotFlags_Equal | ImPlotFlags_NoLegend | ImPlotFlags_NoFrame)) {
+    ImPlot::SetupAxes(nullptr, nullptr, ImPlotAxisFlags_NoDecorations,
+                      ImPlotAxisFlags_NoDecorations);
+    ImPlot::PushColormap(seriesColormapName());
+    ImDrawList* draw = ImPlot::GetPlotDrawList();
+    const ImVec2 plotPos = ImPlot::GetPlotPos();
+    const ImVec2 plotSize = ImPlot::GetPlotSize();
+    if (semi)
+      draw->PushClipRect(plotPos,
+                         ImVec2(plotPos.x + plotSize.x, plotPos.y + plotSize.y * 0.55f),
+                         true);
+    // Slice labels are painted here (not by ImPlot) so they can sit centred in
+    // the ring instead of at half the radius, where the cutout clips them.
+    const double radius = semi ? 0.68 : 0.44;
+    ImPlot::PlotPieChart(names.data(), values.data(),
+                         static_cast<int>(slices.size()), 0.5, 0.5, radius,
+                         nullptr, 90.0);
+    const ImVec2 center = ImPlot::PlotToPixels(0.5, 0.5);
+    const float radiusPx = std::fabs(ImPlot::PlotToPixels(0.5 + radius, 0.5).x -
+                                     center.x);
+    pushFont(TextRole::XSmall);
+    double angle = 1.5707963267948966; // ImPlot starts pies at 90 degrees
+    for (size_t index = 0; index < slices.size(); index++) {
+      const double span = 6.283185307179586 * values[index] / total;
+      const double middle = angle + span * 0.5;
+      angle += span;
+      if (values[index] <= 0.0) continue;
+      char buffer[32];
+      std::snprintf(buffer, sizeof(buffer), "%.0f%%", values[index] / total * 100.0);
+      const ImVec2 textSize = ImGui::CalcTextSize(buffer);
+      const float labelRadius = radiusPx * 0.72f;
+      // Only label a slice when the text fits inside the ring arc it belongs to.
+      if (static_cast<float>(span) * labelRadius < textSize.x + 8.0f) continue;
+      const ImVec2 labelPos(
+          center.x + labelRadius * static_cast<float>(std::cos(middle)),
+          center.y - labelRadius * static_cast<float>(std::sin(middle)));
+      const ImVec4 fill = seriesColor(static_cast<int>(index));
+      const float luma = 0.2126f * fill.x + 0.7152f * fill.y + 0.0722f * fill.z;
+      const ImU32 ink = luma > 0.6f ? col(hex(0x0B1220)) : col(ImVec4(1, 1, 1, 1));
+      draw->AddText(ImVec2(labelPos.x - textSize.x * 0.5f,
+                           labelPos.y - textSize.y * 0.5f),
+                    ink, buffer);
+    }
+    popFont();
+    if (semi) draw->PopClipRect();
+
+    if (donut && radiusPx > 4.0f) {
+      // The cutout stops well inside the label band so the ring percentages sit
+      // centred between the hole and the outer edge.
+      const float hole = radiusPx * 0.44f;
+      draw->AddCircleFilled(center, hole, col(tokens().color.surface), 64);
+      draw->AddCircle(center, hole, col(tokens().color.border), 64, 1.0f);
+      pushFont(TextRole::Small);
+      const std::string totalText =
+          std::fabs(total - 100.0) < 0.5 ? std::string("100%") : formatCompact(total);
+      const ImVec2 textSize = ImGui::CalcTextSize(totalText.c_str());
+      if (textSize.x < hole * 1.6f) {
+        draw->AddText(
+            ImVec2(center.x - textSize.x * 0.5f, center.y - textSize.y * 0.5f),
+            col(tokens().color.text), totalText.c_str());
+      }
+      popFont();
+    }
+    ImPlot::PopColormap();
+    ImPlot::EndPlot();
+  }
+  renderer.popWidth();
+
+  // Swatch legend: one entry per category, vertically centred against the plot.
+  ImDrawList* legendDraw = renderer.drawList();
+  const float legendX = origin.x + plotColumn + space(Space::S);
+  const float legendTop = origin.y + std::max(0.0f, (plotHeight - legendHeight) * 0.5f);
+  legendDraw->PushClipRect(ImVec2(legendX, origin.y),
+                           ImVec2(origin.x + contentWidth, origin.y + plotHeight), true);
+  pushFont(TextRole::XSmall);
+  for (size_t index = 0; index < legendText.size(); index++) {
+    const float y = legendTop + static_cast<float>(index) * (legendLine + legendLeading);
+    legendDraw->AddCircleFilled(ImVec2(legendX + 4.5f, y + legendLine * 0.5f), 4.0f,
+                                col(seriesColor(static_cast<int>(index))));
+    legendDraw->AddText(ImVec2(legendX + swatchSlot, y), col(tokens().color.textMuted),
+                        legendText[index].c_str());
+  }
+  popFont();
+  legendDraw->PopClipRect();
+
+  ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + plotHeight));
+  ImGui::Dummy(ImVec2(contentWidth, 0.0f));
+  renderer.endSurface();
 }
 
 void radialChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const NodeCtx& ctx) {
   const std::vector<std::pair<std::string, double>> slices = readSlices(element);
   if (slices.empty()) return;
-  const float height = chartHeight(element, 260.0f);
+  const float height = chartHeight(element, 210.0f);
   const DesignTokens& t = tokens();
 
   SurfaceOptions options;
@@ -423,7 +673,7 @@ void radarChartWidget(ImGuiRenderer& renderer, const ElementNode& element, const
   const std::vector<SeriesData> series = readSeries(element);
   if (labels.size() < 3 || series.empty()) return;
   const DesignTokens& t = tokens();
-  const float height = chartHeight(element, 280.0f);
+  const float height = chartHeight(element, 240.0f);
 
   SurfaceOptions options;
   options.padding = space(Space::M);
@@ -617,9 +867,7 @@ void scatterChartWidget(ImGuiRenderer& renderer, const ElementNode& element, con
     ImPlot::SetupAxes(xLabel.empty() ? nullptr : xLabel.c_str(),
                       yLabel.empty() ? nullptr : yLabel.c_str(), ImPlotAxisFlags_AutoFit,
                       ImPlotAxisFlags_AutoFit);
-    if (datasets.size() > 1)
-      ImPlot::SetupLegend(ImPlotLocation_North,
-                          ImPlotLegendFlags_Horizontal | ImPlotLegendFlags_NoButtons);
+    if (datasets.size() > 1) ImPlot::SetupLegend(ImPlotLocation_North, kOutsideLegend);
     for (size_t index = 0; index < datasets.size(); index++) {
       const ScatterData& dataset = datasets[index];
       if (dataset.xs.empty()) continue;

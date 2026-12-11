@@ -538,16 +538,21 @@ void sliderWidget(ImGuiRenderer& renderer, const ElementNode& element, const Nod
   const double upper = std::max(minimum, maximum);
   double value = std::clamp(values.empty() ? minimum : values.front(), lower, upper);
 
-  if (!label.empty()) {
+  // Header row: the label (when the program supplies one) on the left, the current value
+  // always on the right. A slider bound to state reads as a control even without a label,
+  // so the numeric readout is never dropped.
+  {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    renderer.text(TextRole::SmallBold, label, t.color.textMuted);
     const std::string shown = formatNumber(value, discrete && step >= 1.0 ? 0 : 1);
+    if (!label.empty()) renderer.text(TextRole::SmallBold, label, t.color.textMuted);
     pushFont(TextRole::SmallBold);
     const float shownWidth = ImGui::CalcTextSize(shown.c_str()).x;
     popFont();
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + renderer.contentWidth() - shownWidth, origin.y));
+    ImGui::SetCursorScreenPos(
+        ImVec2(origin.x + std::max(0.0f, renderer.contentWidth() - shownWidth), origin.y));
     renderer.text(TextRole::SmallBold, shown, t.color.text);
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, ImGui::GetCursorScreenPos().y));
+    ImGui::SetCursorScreenPos(
+        ImVec2(origin.x, origin.y + lineHeight(TextRole::SmallBold) + 2.0f));
   }
 
   const float height = 26.0f;
@@ -878,7 +883,9 @@ void chipsWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
     }
     const bool hasIcon = !chipIcon.empty() || !chipCategory.empty();
     const ImVec2 labelSize = ImGui::CalcTextSize(label.c_str());
-    const float chipWidth = labelSize.x + 24.0f + (hasIcon ? 18.0f : 0.0f);
+    // Reserve a check slot when the chip is selected so the tick never lands on the label.
+    const float checkWidth = active ? 17.0f : 0.0f;
+    const float chipWidth = labelSize.x + 24.0f + (hasIcon ? 18.0f : 0.0f) + checkWidth;
     if (x > start.x && x + chipWidth > maxX) {
       x = start.x;
       y += height + gap;
@@ -900,7 +907,7 @@ void chipsWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
     draw->AddText(ImVec2(x + 12.0f + (hasIcon ? 18.0f : 0.0f), y + (height - labelSize.y) * 0.5f),
                   col(color), label.c_str());
     if (active)
-      drawIcon(draw, "check", ImVec2(x + chipWidth - 10.0f, y + height * 0.5f), 10.0f,
+      drawIcon(draw, "check", ImVec2(x + chipWidth - 11.0f, y + height * 0.5f), 10.0f,
                col(t.color.accent), 1.6f);
     ImGui::PopID();
     if (clicked) {

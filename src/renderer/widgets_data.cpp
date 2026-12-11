@@ -79,6 +79,89 @@ bool looksLikeIsoDate(const std::string& text) {
 
 // ─── Table ──────────────────────────────────────────────────────────────────
 
+// A header label that follows its column's alignment (numeric columns are right aligned,
+// exactly like their values) and toggles sorting when clicked.
+bool tableHeaderCell(const ColumnData& column, bool sorted, bool descending) {
+  const DesignTokens& t = tokens();
+  const bool numeric = column.type == "number";
+  const float height = ImGui::GetTextLineHeight() + 5.0f;
+  const float available = std::max(8.0f, ImGui::GetContentRegionAvail().x);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImGui::PushID(column.label.c_str());
+  ImGui::InvisibleButton("##header", ImVec2(available, height));
+  const bool hovered = ImGui::IsItemHovered();
+  const bool clicked = ImGui::IsItemClicked();
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  if (hovered)
+    draw->AddRectFilled(origin, ImVec2(origin.x + available, origin.y + height),
+                        col(t.color.text, 0.05f), radius(Radius::XS));
+  pushFont(TextRole::SmallBold);
+  const ImVec2 textSize = ImGui::CalcTextSize(column.label.c_str());
+  float x = numeric ? origin.x + std::max(0.0f, available - textSize.x) : origin.x;
+  const float y = origin.y + (height - textSize.y) * 0.5f;
+  if (sorted) {
+    const float midY = origin.y + height * 0.5f;
+    const float direction = descending ? 1.0f : -1.0f;
+    float caretX = numeric ? x - 13.0f : x + textSize.x + 5.0f;
+    if (numeric && caretX < origin.x) caretX = x + textSize.x + 5.0f;
+    if (caretX + 8.0f <= origin.x + available) {
+      draw->AddTriangleFilled(ImVec2(caretX + 4.0f, midY + direction * 3.0f),
+                              ImVec2(caretX, midY - direction * 2.0f),
+                              ImVec2(caretX + 8.0f, midY - direction * 2.0f),
+                              col(t.color.accent));
+      if (!numeric) x = std::min(x, origin.x);
+    }
+  }
+  draw->AddText(ImVec2(x, y), col(hovered ? t.color.text : t.color.textMuted),
+                column.label.c_str());
+  popFont();
+  ImGui::PopID();
+  return clicked;
+}
+
+// Severity keywords read as status text in a table cell; returning false keeps the
+// cell's normal text colour.
+bool severityTone(const std::string& text, ImVec4& out) {
+  const DesignTokens& t = tokens();
+  std::string lower;
+  lower.reserve(text.size());
+  for (char c : text)
+    lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  for (const char* word : {"critical", "sev-1", "sev1", "sev-2", "failing", "failure",
+                           "blocked", "breach", "outage", "down"}) {
+    if (lower.find(word) != std::string::npos) {
+      out = t.color.danger;
+      return true;
+    }
+  }
+  for (const char* word : {"degraded", "warning", "at risk", "investigating", "elevated"}) {
+    if (lower.find(word) != std::string::npos) {
+      out = t.color.warning;
+      return true;
+    }
+  }
+  if (lower == "healthy" || lower == "resolved" || lower == "operational") {
+    out = t.color.success;
+    return true;
+  }
+  return false;
+}
+
+bool isErrorColumn(const ColumnData& column) {
+  if (column.type != "number") return false;
+  std::string lower;
+  for (char c : column.label)
+    lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  return lower.find("error") != std::string::npos || lower.find('%') != std::string::npos;
+}
+
+// Numeric columns keep their preferred sort direction; both kinds stretch.
+ImGuiTableColumnFlags columnFlags(const ColumnData& column) {
+  return column.type == "number"
+             ? ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_PreferSortDescending
+             : ImGuiTableColumnFlags_WidthStretch;
+}
+
 void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const NodeCtx& ctx) {
   const DesignTokens& t = tokens();
   const Value* columnsValue = propOf(element, "columns");
@@ -97,10 +180,6 @@ void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
     return;
   }
 
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  ImGui::BeginChild("table-frame", ImVec2(renderer.contentWidth(), 0.0f),
-                    ImGuiChildFlags_AutoResizeY,
-                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   // Paginate at ten rows per page (React DEFAULT_PAGE_SIZE); sorting applies first so
   // each page shows a contiguous slice of the ordered result.
   const int pageSize = 10;
@@ -110,40 +189,73 @@ void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
   const std::string pageKey = ctx.idPath + ":table.page";
   int page = std::clamp(static_cast<int>(renderer.cachedMetric(pageKey, 0.0f)), 0,
                         totalPages - 1);
-  size_t firstRow = static_cast<size_t>(page) * static_cast<size_t>(pageSize);
-  size_t lastRow = std::min(rowCount, firstRow + static_cast<size_t>(pageSize));
+  const size_t firstRow = static_cast<size_t>(page) * static_cast<size_t>(pageSize);
+  const size_t lastRow = std::min(rowCount, firstRow + static_cast<size_t>(pageSize));
 
-  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(space(Space::S), 7.0f));
+  const std::string sortKey = ctx.idPath + ":table.sort";
+  int sortColumn = static_cast<int>(renderer.cachedMetric(sortKey, -1.0f));
+  if (sortColumn < 0 || sortColumn >= static_cast<int>(columns.size())) sortColumn = -1;
+  bool sortDescending = renderer.cachedMetric(sortKey + ".desc", 0.0f) > 0.5f;
+  int requestedColumn = -1;
+  bool requestedDescending = false;
+
+  // The table lives on a padded card surface so headers and numbers are inset like every
+  // other panel instead of hugging the surrounding card edge.
+  SurfaceOptions options;
+  options.padding = space(Space::M);
+  options.radius = radius(Radius::M);
+  options.fill = t.color.surfaceAlt;
+  renderer.beginSurface(ctx, options);
+
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(space(Space::S), 6.0f));
   const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
-                                ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Sortable;
+                                ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX;
   if (ImGui::BeginTable("table", static_cast<int>(columns.size()), flags)) {
-    for (const auto& column : columns) {
-      const ImGuiTableColumnFlags columnFlags =
-          column.type == "number" ? ImGuiTableColumnFlags_PreferSortDescending : 0;
-      ImGui::TableSetupColumn(column.label.c_str(), columnFlags);
+    // Explicit stretch weights: ImGui's content-proportional default lets a short numeric
+    // column swallow the row, which strands "Error rate %" hundreds of pixels away from
+    // "p99 (ms)". Text columns carry the slack; metric columns stay near their headers.
+    float weightSum = 0.0f;
+    std::vector<float> weights(columns.size(), 1.0f);
+    for (size_t index = 0; index < columns.size(); index++) {
+      weights[index] = columns[index].type == "number" ? 0.55f : 1.0f;
+      weightSum += weights[index];
     }
-    ImGui::TableHeadersRow();
+    if (weightSum <= 0.0f) {
+      std::fill(weights.begin(), weights.end(), 1.0f);
+      weightSum = static_cast<float>(columns.size());
+    }
+    for (size_t index = 0; index < columns.size(); index++)
+      ImGui::TableSetupColumn(columns[index].label.c_str(),
+                              columnFlags(columns[index]), weights[index]);
+
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    for (size_t index = 0; index < columns.size(); index++) {
+      ImGui::TableSetColumnIndex(static_cast<int>(index));
+      const bool sorted = static_cast<int>(index) == sortColumn;
+      if (tableHeaderCell(columns[index], sorted, sortDescending)) {
+        requestedColumn = static_cast<int>(index);
+        requestedDescending = sorted ? !sortDescending : columns[index].type == "number";
+      }
+    }
+    if (requestedColumn >= 0) {
+      sortColumn = requestedColumn;
+      sortDescending = requestedDescending;
+    }
 
     std::vector<size_t> order(rowCount);
     std::iota(order.begin(), order.end(), size_t{0});
-    ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs();
-    if (specs && specs->SpecsCount > 0) {
-      const ImGuiTableColumnSortSpecs& spec = specs->Specs[0];
-      const size_t columnIndex = static_cast<size_t>(spec.ColumnIndex);
-      if (columnIndex < columns.size()) {
-        const ColumnData& column = columns[columnIndex];
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-          const Value left = a < column.values.size() ? column.values[a] : Value::null();
-          const Value right = b < column.values.size() ? column.values[b] : Value::null();
-          if (column.type == "number" || (left.tag() == Value::Tag::Number &&
-                                          right.tag() == Value::Tag::Number)) {
-            return openui::toNumber(left) < openui::toNumber(right);
-          }
-          return displayText(left) < displayText(right);
-        });
-        if (spec.SortDirection == ImGuiSortDirection_Descending)
-          std::reverse(order.begin(), order.end());
-      }
+    if (sortColumn >= 0) {
+      const ColumnData& column = columns[static_cast<size_t>(sortColumn)];
+      std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        const Value left = a < column.values.size() ? column.values[a] : Value::null();
+        const Value right = b < column.values.size() ? column.values[b] : Value::null();
+        if (column.type == "number" || (left.tag() == Value::Tag::Number &&
+                                        right.tag() == Value::Tag::Number)) {
+          return openui::toNumber(left) < openui::toNumber(right);
+        }
+        return displayText(left) < displayText(right);
+      });
+      if (sortDescending) std::reverse(order.begin(), order.end());
     }
 
     for (size_t visible = firstRow; visible < lastRow; visible++) {
@@ -163,17 +275,25 @@ void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
           continue;
         }
         const std::string text = cellText(cell, column.type);
+        ImVec4 color = t.color.text;
         if (column.type == "number") {
+          if (isErrorColumn(column)) {
+            const double value = openui::toNumber(cell);
+            if (value >= 1.0) color = t.color.danger;
+            else if (value >= 0.1) color = t.color.warning;
+          }
           pushFont(TextRole::Mono);
           const float width = ImGui::CalcTextSize(text.c_str()).x;
           const float available = ImGui::GetContentRegionAvail().x;
           ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, available - width));
-          ImGui::PushStyleColor(ImGuiCol_Text, t.color.text);
+          ImGui::PushStyleColor(ImGuiCol_Text, color);
           ImGui::TextUnformatted(text.c_str());
           ImGui::PopStyleColor();
           popFont();
         } else {
-          ImGui::PushStyleColor(ImGuiCol_Text, t.color.text);
+          ImVec4 tone;
+          if (severityTone(text, tone)) color = tone;
+          ImGui::PushStyleColor(ImGuiCol_Text, color);
           ImGui::TextUnformatted(text.c_str());
           ImGui::PopStyleColor();
         }
@@ -183,8 +303,11 @@ void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
     ImGui::EndTable();
   }
   ImGui::PopStyleVar();
-  ImGui::EndChild();
-  ImGui::PopStyleVar();
+
+  if (requestedColumn >= 0) {
+    renderer.setCachedMetric(sortKey, static_cast<float>(sortColumn));
+    renderer.setCachedMetric(sortKey + ".desc", sortDescending ? 1.0f : 0.0f);
+  }
 
   if (totalPages > 1) {
     renderer.spacer(Space::XS);
@@ -212,6 +335,8 @@ void tableWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
     ImGui::SetCursorScreenPos(ImVec2(footer.x, footer.y + 30.0f));
     ImGui::Dummy(ImVec2(1.0f, 0.0f));
   }
+
+  renderer.endSurface();
 }
 
 void colWidget(ImGuiRenderer& renderer, const ElementNode& element, const NodeCtx&) {
@@ -522,6 +647,26 @@ struct EntityRow {
   bool numeric = false;
 };
 
+// Numeric rows carry currency and unit suffixes as plain strings ("$9682", "-$1200.50"), so
+// the thousands separators are inserted textually: everything before the first digit (sign,
+// currency symbol) and everything after the integer run (fraction, unit) is kept verbatim.
+std::string groupThousands(const std::string& text) {
+  const size_t firstDigit = text.find_first_of("0123456789");
+  if (firstDigit == std::string::npos) return text;
+  size_t integerEnd = firstDigit;
+  while (integerEnd < text.size() && std::isdigit(static_cast<unsigned char>(text[integerEnd])))
+    integerEnd++;
+  if (integerEnd - firstDigit < 4) return text; // nothing to group below a thousand
+  std::string grouped;
+  int digits = 0;
+  for (size_t index = integerEnd; index-- > firstDigit;) {
+    grouped.push_back(text[index]);
+    if (++digits % 3 == 0 && index > firstDigit) grouped.push_back(',');
+  }
+  std::reverse(grouped.begin(), grouped.end());
+  return text.substr(0, firstDigit) + grouped + text.substr(integerEnd);
+}
+
 EntityRow readEntityRow(const Value& value) {
   EntityRow row;
   const ElementNode* node = asElement(value);
@@ -529,15 +674,14 @@ EntityRow readEntityRow(const Value& value) {
     row.left = propString(*node, "left");
     row.right = propString(*node, "right");
     row.numeric = enumProp(*node, "rightVariant", "text") == "number";
-    return row;
-  }
-  if (value.tag() == Value::Tag::Object) {
+  } else if (value.tag() == Value::Tag::Object) {
     row.left = displayText(value.get("left"));
     row.right = displayText(value.get("right"));
     row.numeric = displayText(value.get("rightVariant")) == "number";
-    return row;
+  } else {
+    row.left = displayText(value);
   }
-  row.left = displayText(value);
+  if (row.numeric) row.right = groupThousands(row.right);
   return row;
 }
 

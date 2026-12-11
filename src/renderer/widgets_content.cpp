@@ -803,11 +803,17 @@ void iconTextWidget(ImGuiRenderer& renderer, const ElementNode& element, const N
            ImVec2(origin.x + bubbleSize * 0.5f, origin.y + bubbleSize * 0.5f), size,
            col(iconColor));
   const float textX = origin.x + bubbleSize + space(Space::S);
-  const float textWidth = std::max(20.0f, renderer.contentWidth() - (textX - origin.x));
+  // Both lines start to the right of the icon bubble and wrap inside the remaining width,
+  // so the icon can never overlap the title or the subtitle.
+  const float textWidth = std::max(20.0f, renderer.contentWidth() - (bubbleSize + space(Space::S)));
   ImGui::SetCursorScreenPos(ImVec2(textX, origin.y + 1.0f));
   renderer.pushWidth(textWidth);
-  renderer.text(TextRole::Body, title, t.color.text);
-  if (!subtitle.empty()) renderer.text(TextRole::Small, subtitle, t.color.textMuted);
+  renderer.textWrapped(bold ? TextRole::BodyBold : TextRole::Body, title, t.color.text);
+  if (!subtitle.empty()) {
+    // Wrapped text returns the cursor to the cell's left edge; move it back beside the icon.
+    ImGui::SetCursorScreenPos(ImVec2(textX, ImGui::GetCursorScreenPos().y));
+    renderer.textWrapped(TextRole::Small, subtitle, t.color.textMuted);
+  }
   renderer.popWidth();
   const float textBottom = ImGui::GetItemRectMax().y;
   ImGui::SetCursorScreenPos(ImVec2(origin.x, std::max(origin.y + bubbleSize, textBottom)));

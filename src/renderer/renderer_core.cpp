@@ -10,6 +10,7 @@
 #include <set>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -171,6 +172,9 @@ struct ImGuiRenderer::Impl {
   std::map<std::string, double> firstSeen;
 
   std::vector<float> widths;
+  // Row cells currently being drawn, innermost last. A cell's entry is consumed by the
+  // first surface it opens, which grows to fill the row so sibling cards line up.
+  std::vector<float> rowCellHeights;
   bool reveal = true;
   float revealSeconds = 0.22f;
 
@@ -196,8 +200,13 @@ struct ImGuiRenderer::Impl {
   };
   std::vector<PendingTrigger> triggers;
 
+  // One nested child window per surface. Dear ImGui does not allow ChannelsSplit on the
+  // same draw list twice, so surfaces are real child windows instead: their background is
+  // painted by ImGui itself (ImGuiCol_ChildBg) before their contents, which keeps nested
+  // cards, tabs, callouts and switch groups visible.
   struct SurfaceFrame {
-    ImDrawList* draw = nullptr;
+    std::string id;
+    std::string path;
     ImVec2 min;
     float width = 0.0f;
     float padding = 0.0f;
@@ -205,10 +214,11 @@ struct ImGuiRenderer::Impl {
     float minHeight = 0.0f;
     ImVec4 fill;
     ImVec4 border;
-    bool shadow = false;
     float contentTop = 0.0f;
   };
   std::vector<SurfaceFrame> surfaces;
+  // Monotonic per-frame counter: nested and sibling surfaces never share an ImGui ID.
+  int surfaceSeq = 0;
 
   static std::string slotId(const std::string& path, const std::string& slot) {
     return path + "/" + slot;
@@ -531,6 +541,14 @@ void ImGuiRenderer::setCachedMetric(const std::string& key, float value) {
   impl_->metrics[key] = value;
 }
 
+void ImGuiRenderer::pushRowCellHeight(float height) {
+  impl_->rowCellHeights.push_back(height);
+}
+
+void ImGuiRenderer::popRowCellHeight() {
+  if (!impl_->rowCellHeights.empty()) impl_->rowCellHeights.pop_back();
+}
+
 ImDrawList* ImGuiRenderer::drawList() const { return ImGui::GetWindowDrawList(); }
 
 // ─── Stats ──────────────────────────────────────────────────────────────────
@@ -677,24 +695,45 @@ void ImGuiRenderer::renderChildren(const Value& children, const NodeCtx& parent,
 void ImGuiRenderer::beginSurface(const NodeCtx& ctx, const SurfaceOptions& options) {
   const DesignTokens& t = tokens();
   Impl::SurfaceFrame frame;
-  frame.draw = ImGui::GetWindowDrawList();
+  frame.id = "##surf_" + std::to_string(impl_->surfaceSeq++);
+  frame.path = ctx.idPath;
   frame.min = ImGui::GetCursorScreenPos();
   frame.width = options.width > 0.0f ? options.width : contentWidth();
   frame.padding = options.padding >= 0.0f ? options.padding : space(Space::L);
   frame.radius = options.radius >= 0.0f ? options.radius : radius(Radius::L);
   frame.minHeight = options.minHeight;
+  // Flush card bottoms: the first surface inside a row cell grows to the height the row
+  // settled on last frame. Only that one consumes the value, so a table or callout nested
+  // inside the card keeps its own size.
+  if (!impl_->rowCellHeights.empty() && impl_->rowCellHeights.back() > 0.0f) {
+    const float target = impl_->rowCellHeights.back() - frame.padding * 2.0f;
+    impl_->rowCellHeights.back() = 0.0f;
+    frame.minHeight = std::max(frame.minHeight, target);
+  }
   frame.fill = options.fill.w > 0.0f ? options.fill
                                       : (options.sink ? t.color.surfaceSunk : t.color.surface);
-  frame.border = options.border.w > 0.0f ? options.border : t.color.border;
-  frame.shadow = options.shadow;
-  frame.contentTop = frame.min.y + frame.padding;
-
+  // A shadow reads as elevation; a strong border is used instead of a post-layout overlay,
+  // which would paint over the surface's own contents.
+  frame.border = options.border.w > 0.0f ? options.border
+                                         : (options.shadow ? t.color.borderStrong
+                                                           : t.color.border);
   impl_->surfaces.push_back(frame);
-  frame.draw->ChannelsSplit(2);
-  frame.draw->ChannelsSetCurrent(1);
-  ImGui::SetCursorScreenPos(ImVec2(frame.min.x + frame.padding, frame.contentTop));
-  ImGui::PushTextWrapPos(frame.min.x + frame.width - frame.padding);
-  pushWidth(frame.width - frame.padding * 2.0f);
+  if (std::getenv("OPENUI_DEBUG_LAYOUT"))
+    std::fprintf(stderr, "BEGIN %s path=%s top=%.1f w=%.1f pad=%.1f minH=%.1f\n",
+                 frame.id.c_str(), frame.path.c_str(), frame.min.y, frame.width, frame.padding,
+                 frame.minHeight);
+
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, frame.fill);
+  ImGui::PushStyleColor(ImGuiCol_Border, frame.border);
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, frame.radius);
+  ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, t.borderWidth);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(frame.padding, frame.padding));
+  ImGui::BeginChild(frame.id.c_str(), ImVec2(frame.width, 0.0f),
+                    ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY |
+                        ImGuiChildFlags_AlwaysUseWindowPadding,
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  impl_->surfaces.back().contentTop = ImGui::GetCursorScreenPos().y;
+  pushWidth(std::max(40.0f, frame.width - frame.padding * 2.0f));
   (void)ctx;
 }
 
@@ -703,24 +742,28 @@ void ImGuiRenderer::endSurface() {
   Impl::SurfaceFrame frame = impl_->surfaces.back();
   impl_->surfaces.pop_back();
 
-  const DesignTokens& t = tokens();
-  const float itemSpacing = ImGui::GetStyle().ItemSpacing.y;
-  float bottom = std::max(ImGui::GetCursorScreenPos().y - itemSpacing, frame.contentTop);
-  const float height = std::max(bottom + frame.padding - frame.min.y, frame.minHeight);
-  const ImVec2 min = frame.min;
-  const ImVec2 max(frame.min.x + frame.width, frame.min.y + height);
+  if (std::getenv("OPENUI_DEBUG_LAYOUT"))
+    std::fprintf(stderr, "END   %s path=%s y=%.1f minH=%.1f\n", frame.id.c_str(),
+                 frame.path.c_str(), ImGui::GetCursorScreenPos().y, frame.minHeight);
+  if (frame.minHeight > 0.0f) {
+    // Pad short surfaces up to the requested minimum so sibling cards line up.
+    const float spacing = ImGui::GetStyle().ItemSpacing.y;
+    const float used = ImGui::GetCursorScreenPos().y - frame.contentTop - spacing;
+    const float pad = frame.minHeight - used - spacing;
+    if (std::getenv("OPENUI_DEBUG_LAYOUT"))
+      std::fprintf(stderr, "SURF %s minH=%.1f used=%.1f pad=%.1f top=%.1f y=%.1f\n",
+                   frame.id.c_str(), frame.minHeight, used, pad, frame.contentTop,
+                   ImGui::GetCursorScreenPos().y);
+    if (pad > 0.0f) ImGui::Dummy(ImVec2(1.0f, pad));
+  }
 
-  frame.draw->ChannelsSetCurrent(0);
-  if (frame.shadow) drawShadow(frame.draw, min, max, frame.radius, 1.0f);
-  drawRoundedRect(frame.draw, min, max, frame.radius, col(frame.fill), col(frame.border),
-                  t.borderWidth);
-  frame.draw->ChannelsMerge();
+  ImGui::EndChild();
 
   popWidth();
-  ImGui::PopTextWrapPos();
-
-  ImGui::SetCursorScreenPos(ImVec2(min.x, max.y));
-  ImGui::Dummy(ImVec2(frame.width, 0.0f));
+  ImGui::PopStyleVar(3);
+  ImGui::PopStyleColor(2);
+  // EndChild already advanced the cursor past the surface and its item spacing, so the
+  // next element starts on a clean line without a second gap.
 }
 
 // ─── Text + primitives ──────────────────────────────────────────────────────
@@ -738,7 +781,9 @@ void ImGuiRenderer::textWrapped(TextRole role, const std::string& value, const I
   if (value.empty()) return;
   pushFont(role);
   ImGui::PushStyleColor(ImGuiCol_Text, color);
-  ImGui::PushTextWrapPos(ImGui::GetCursorScreenPos().x + contentWidth());
+  // PushTextWrapPos takes a window-local X coordinate; a screen-space value would widen
+  // the wrap box past the window and let long lines clip instead of wrapping.
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + contentWidth());
   ImGui::TextWrapped("%s", value.c_str());
   ImGui::PopTextWrapPos();
   ImGui::PopStyleColor();
@@ -920,9 +965,10 @@ bool ImGuiRenderer::iconOnlyButton(const std::string& id, const std::string& ico
   const float rounding = circle ? size * 0.5f : radius(Radius::S);
   drawRoundedRect(draw, origin, ImVec2(origin.x + size, origin.y + size), rounding,
                   col(held ? mix(hover, c.accent, 0.15f) : (hovered ? hover : fill)),
-                  variant == "secondary" ? col(c.border) : 0, 1.0f);
+                  variant == "secondary" ? col(mix(c.border, c.text, 0.25f)) : 0,
+                  std::max(1.0f, t.borderWidth));
   drawIcon(draw, resolveIconName(iconName), ImVec2(origin.x + size * 0.5f, origin.y + size * 0.5f),
-           size * 0.52f, col(textColor));
+           size * 0.54f, col(textColor, 1.0f));
   return ImGui::IsItemClicked();
 }
 
@@ -1167,6 +1213,7 @@ static void flushInteractions(ImGuiRenderer& renderer, ImGuiRenderer::Impl& impl
 
 void ImGuiRenderer::renderTree(const Value& tree) {
   const float width = ImGui::GetContentRegionAvail().x;
+  impl_->surfaceSeq = 0;
   pushWidth(width);
   NodeCtx root;
   root.idPath = "root";

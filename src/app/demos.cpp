@@ -91,7 +91,7 @@ budgetNote = Text("text", "Prices in JPY · updated 12 minutes ago", null, "text
 const char* const kSaas = R"OUI($quarter = "Q4 FY26"
 $region = "Global"
 
-root = Stack([header, filterRow, kpiRow, chartsRowOne, chartsRowTwo, signalsRow], "column", "l", "stretch", "start", false)
+root = Stack([header, filterRow, kpiRow, chartsRowOne, chartsRowTwo, signalsRow], "column", "m", "stretch", "start", false)
 
 header = CardHeader("Revenue and burn analytics", "ARR, retention and runway by quarter and region")
 
@@ -136,7 +136,7 @@ selectedPlan = $region == "EMEA" ? emeaPlan : ($region == "APAC" ? apacPlan : gl
 chartsRowOne = Stack([barCard, lineCard], "row", "m", "stretch", "start", true)
 barCard = Card([barHead, barChart])
 barHead = CardHeader("Revenue vs plan", $region + " · " + $quarter)
-barChart = BarChart(quarterLabels, [Series("Revenue", selectedRevenue), Series("Plan", selectedPlan)], "grouped", "Quarter", "USD (m)", 250)
+barChart = BarChart(quarterLabels, [Series("Revenue", selectedRevenue), Series("Plan", selectedPlan)], "grouped", "Quarter", "USD (m)", 140)
 lineCard = Card([lineHead, lineChart])
 lineHead = CardHeader("ARR by month", "Trailing twelve months")
 monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -144,7 +144,7 @@ globalArr = [18.2, 18.9, 19.6, 20.4, 21.3, 22.1, 23.0, 24.2, 25.6, 27.1, 28.8, 3
 emeaArr = [6.1, 6.4, 6.8, 7.1, 7.4, 7.8, 8.2, 8.7, 9.1, 9.6, 10.1, 10.8]
 apacArr = [5.4, 5.7, 6.0, 6.3, 6.7, 7.0, 7.4, 7.9, 8.3, 8.8, 9.4, 10.0]
 selectedArr = $region == "EMEA" ? emeaArr : ($region == "APAC" ? apacArr : globalArr)
-lineChart = LineChart(monthLabels, [Series("ARR", selectedArr)], "natural", "Month", "USD (m)", 250)
+lineChart = LineChart(monthLabels, [Series("ARR", selectedArr)], "natural", "Month", "USD (m)", 140)
 
 chartsRowTwo = Stack([areaCard, pieCard], "row", "m", "stretch", "start", true)
 areaCard = Card([areaHead, areaChart])
@@ -153,7 +153,7 @@ globalBurn = [1.42, 1.48, 1.55, 1.61, 1.68, 1.74, 1.79, 1.83, 1.88, 1.91, 1.94, 
 emeaBurn = [0.82, 0.85, 0.88, 0.91, 0.94, 0.97, 1.00, 1.03, 1.06, 1.09, 1.12, 1.15]
 apacBurn = [0.61, 0.64, 0.67, 0.70, 0.73, 0.76, 0.80, 0.84, 0.88, 0.92, 0.96, 1.01]
 selectedBurn = $region == "EMEA" ? emeaBurn : ($region == "APAC" ? apacBurn : globalBurn)
-areaChart = AreaChart(monthLabels, [Series("Burn", selectedBurn)], "linear", "Month", "USD (m)", 230)
+areaChart = AreaChart(monthLabels, [Series("Burn", selectedBurn)], "linear", "Month", "USD (m)", 140)
 pieCard = Card([pieHead, pieChart])
 pieHead = CardHeader("Spend mix", "Q4 FY26 operating spend")
 pieChart = PieChart(["R&D", "Sales", "G&A", "COGS"], [42, 26, 12, 20], "donut", "circular")
@@ -251,7 +251,7 @@ totalText = "$" + @Round(monthly, 0)
 annualText = "$" + annualTotal
 perSeatText = "$" + perSeat
 
-root = Stack([header, configRow, totalCard, breakdownCard, actionRow], "column", "l", "stretch", "start", false)
+root = Stack([header, configRow, summaryRow, actionRow], "column", "l", "stretch", "start", false)
 
 header = CardHeader("Pricing configurator", "Every number below recomputes locally, with zero model round-trip")
 
@@ -271,6 +271,7 @@ addonItems = [SwitchItem("single_sign_on", null, "card", true), SwitchItem("audi
 moduleGroup = CheckBoxGroup("modules", moduleItems, null, $modules)
 moduleItems = [CheckBoxItem("analytics", null, null, true), CheckBoxItem("api_access", null, null, true), CheckBoxItem("data_residency", null, null, false)]
 
+summaryRow = Stack([totalCard, breakdownCard], "row", "m", "stretch", "start", true)
 totalCard = Card([totalHead, totalRow])
 totalHead = CardHeader("Your monthly total", "Sums seats, plan rate, billing discount and add-ons")
 totalRow = Stack([totalMetric, totalMeta], "row", "l", "end", "between", true)
@@ -475,7 +476,8 @@ context2 = ContextCardItem("c2", "Segment", "Enterprise expansion drives the qua
 visualCard = VisualCardBlock([visual1, visual2], "carousel", true)
 visual1 = VisualCardItem(boldWidget, "v1", "https://example.com/one.png", tagWidget, "Mountain")
 visual2 = VisualCardItem(boldWidget, "v2", null, tagBlock, "Desert")
-calloutCard = Stack([textCallout, calloutSuccess], "column", "s")
+calloutCard = Card([calloutHead, textCallout, calloutSuccess])
+calloutHead = CardHeader("Callouts", "Status callouts on a card surface, with semantic tones")
 )OUI";
 
 const char* const kStress = R"OUI($sortDir = "desc"

@@ -105,6 +105,7 @@ private:
   std::string systemPrompt_;
 
   int preset_ = 0;
+  int loggedPreset_ = -1; // last preset that produced a log entry
   bool inspector_ = true;
   bool streaming_ = false;
   bool networkStream_ = false;

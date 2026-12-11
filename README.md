@@ -1,6 +1,6 @@
 # openui-imgui
 
-A native GPU renderer for [OpenUI Lang 1.0](https://github.com/wandb/openui) built on Dear
+A native GPU renderer for [OpenUI Lang 1.0](https://github.com/thesysdev/openui) built on Dear
 ImGui, ImPlot and OpenGL — plus the same renderer compiled to WebGL2/WebAssembly with
 Emscripten. A language runtime parses streamed OpenUI Lang, evaluates `$state`, bindings,
 actions and functions, and hands the resulting tree to a renderer that paints all 86
@@ -145,7 +145,7 @@ Output (Release, emsdk):
 
 | File | Size |
 | --- | --- |
-| `openui_imgui_app.wasm` | 1 538 619 bytes |
+| `openui_imgui_app.wasm` | 1 553 444 bytes |
 | `openui_imgui_app.js` | 134 249 bytes |
 | `index.html` (shell `web/shell.html`) | 3 162 bytes |
 

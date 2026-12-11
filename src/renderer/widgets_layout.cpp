@@ -5,6 +5,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,19 +26,40 @@ using detail::intrinsicWidth;
 using detail::makeElement;
 using detail::spaceFromName;
 
-constexpr float kGridTargetCell = 240.0f;
+constexpr float kGridTargetCell = 260.0f;
+constexpr float kGridMinCell = 180.0f;
 constexpr float kCarouselCell = 288.0f;
+
+// Controls that keep their natural width inside a row (pills, tags, buttons, icons) instead
+// of sharing the row evenly. Everything else — cards, charts, fields, tables — is a
+// flexible column that receives an equal share of the leftover space.
+bool compactRowChild(const ElementNode& element) {
+  const std::string& type = element.typeName;
+  return type == "Button" || type == "IconButton" || type == "Chips" || type == "TagBlock" ||
+         type == "Tag" || type == "Icon" || type == "Text" || type == "BoldText" ||
+         type == "Label" || type == "TextContent" || type == "IconText";
+}
 
 // Renders one flex cell constrained to `width` at an explicit screen position.
 void renderCellAt(ImGuiRenderer& renderer, const NodeCtx& parent, const Value& value, float x,
-                  float y, float width, const std::string& slot) {
+                  float y, float width, const std::string& slot, float minHeight = 0.0f) {
   ImGui::SetCursorScreenPos(ImVec2(x, y));
   renderer.pushWidth(width);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
   ImGui::BeginChild(("cell:" + slot).c_str(), ImVec2(width, 0.0f), ImGuiChildFlags_AutoResizeY,
                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  const float top = ImGui::GetCursorScreenPos().y;
+  // A card fills the cell through its own surface; anything else is padded with a dummy so
+  // the row still measures one straight bottom edge.
+  renderer.pushRowCellHeight(minHeight);
   renderer.renderNode(value, parent, slot);
+  renderer.popRowCellHeight();
+  if (minHeight > 0.0f) {
+    const float spacing = ImGui::GetStyle().ItemSpacing.y;
+    const float pad = minHeight - (ImGui::GetCursorScreenPos().y - top - spacing) - spacing;
+    if (pad > 0.0f) ImGui::Dummy(ImVec2(1.0f, pad));
+  }
   ImGui::EndChild();
   ImGui::PopStyleVar(2);
   renderer.popWidth();
@@ -57,64 +80,136 @@ void stackWidget(ImGuiRenderer& renderer, const ElementNode& element, const Node
 
   if (direction == "row") {
     const int count = static_cast<int>(items.size());
-    bool intrinsic = wrap || justify == "center" || justify == "end" || justify == "between" ||
-                     justify == "around" || justify == "evenly";
-    std::vector<float> widths;
-    widths.reserve(items.size());
-    float total = 0.0f;
-    if (intrinsic) {
-      for (const auto& item : items) {
-        const float width = intrinsicWidth(renderer, item);
-        widths.push_back(width);
-        total += width;
+    const std::string rowHeightKey = ctx.idPath + ":stack.row.h";
+
+    std::vector<float> widths(items.size(), 0.0f);
+    float compactTotal = 0.0f;
+    int flexible = 0;
+    bool allCompact = true;
+    for (int index = 0; index < count; index++) {
+      const ElementNode* child = asElement(items[static_cast<size_t>(index)]);
+      if (child && compactRowChild(*child)) {
+        const float width = std::min(available, intrinsicWidth(renderer, *child));
+        widths[static_cast<size_t>(index)] = width;
+        compactTotal += width;
+      } else {
+        flexible++;
+        allCompact = false;
       }
-      total += gap * static_cast<float>(count - 1);
-      if (total > available) intrinsic = false;
     }
 
-    if (!intrinsic) {
-      int columns = count;
-      if (wrap)
-        columns = std::clamp(static_cast<int>((available + gap) / (kGridTargetCell + gap)), 1,
-                             count);
+    // A row of controls that already fits keeps its natural widths; one that does not, and
+    // any row whose flexible columns would fall below a readable width, becomes a grid.
+    bool grid = false;
+    const float naturalTotal = compactTotal + gap * static_cast<float>(std::max(0, count - 1));
+    if (allCompact) {
+      grid = naturalTotal > available + 0.5f;
+    } else {
+      const float remaining = available - compactTotal - gap * static_cast<float>(count - 1);
+      const float flexibleWidth = flexible > 0 ? remaining / static_cast<float>(flexible) : 0.0f;
+      grid = flexible > 0 && flexibleWidth < kGridMinCell && wrap;
+    }
+
+    if (grid) {
+      const int columns = std::clamp(
+          static_cast<int>(std::floor((available + gap) / (kGridTargetCell + gap))), 1, count);
       detail::renderCellGrid(renderer, ctx, items, columns, gap, "stack");
       return;
     }
 
-    // Flex distribution of the leftover space.
-    float offset = 0.0f;
-    float extraGap = 0.0f;
-    const float leftover = std::max(0.0f, available - total);
-    if (justify == "center") {
-      offset = leftover * 0.5f;
-    } else if (justify == "end") {
-      offset = leftover;
-    } else if (justify == "between" && count > 1) {
-      extraGap = leftover / static_cast<float>(count - 1);
-    } else if (justify == "around" && count > 0) {
-      extraGap = leftover / static_cast<float>(count);
-      offset = extraGap * 0.5f;
-    } else if (justify == "evenly" && count > 0) {
-      extraGap = leftover / static_cast<float>(count + 1);
-      offset = extraGap;
+    if (!allCompact) {
+      const float remaining =
+          std::max(0.0f, available - compactTotal - gap * static_cast<float>(count - 1));
+      const float flexibleWidth = flexible > 0 ? remaining / static_cast<float>(flexible) : 0.0f;
+      for (size_t index = 0; index < widths.size(); index++)
+        if (widths[index] <= 0.0f) widths[index] = std::max(1.0f, flexibleWidth);
     }
 
+    float total = gap * static_cast<float>(std::max(0, count - 1));
+    for (float width : widths) total += width;
+    const float leftover = std::max(0.0f, available - total);
+    float offset = 0.0f;
+    float extraGap = 0.0f;
+    if (allCompact) {
+      if (justify == "center") {
+        offset = leftover * 0.5f;
+      } else if (justify == "end") {
+        offset = leftover;
+      } else if (justify == "between" && count > 1) {
+        extraGap = leftover / static_cast<float>(count - 1);
+      } else if (justify == "around" && count > 0) {
+        extraGap = leftover / static_cast<float>(count);
+        offset = extraGap * 0.5f;
+      } else if (justify == "evenly" && count > 0) {
+        extraGap = leftover / static_cast<float>(count + 1);
+        offset = extraGap;
+      }
+    }
+
+    // Equal cell heights: cards in one visual line share a single bottom edge, and a
+    // wrapped row equalises within each line. The previous frame's settled height for a
+    // line is used as a floor, so the row locks in on frame two and never oscillates.
+    std::vector<int> lineOf(items.size(), 0);
+    int lineCount = 1;
+    {
+      float cursor = offset;
+      int cellsInLine = 0;
+      for (int index = 0; index < count; index++) {
+        const float width = widths[static_cast<size_t>(index)];
+        if (wrap && cellsInLine > 0 && cursor + width > available + 0.5f) {
+          lineCount++;
+          cursor = offset;
+          cellsInLine = 0;
+        }
+        lineOf[static_cast<size_t>(index)] = lineCount - 1;
+        cursor += width + gap + extraGap;
+        cellsInLine++;
+      }
+    }
+    std::vector<float> lineFloor(static_cast<size_t>(lineCount), 0.0f);
+    std::vector<float> lineSettled(static_cast<size_t>(lineCount), 0.0f);
+    if (align == "stretch")
+      for (int line = 0; line < lineCount; line++) {
+        lineFloor[static_cast<size_t>(line)] =
+            renderer.cachedMetric(rowHeightKey + "." + std::to_string(line), 0.0f);
+        lineSettled[static_cast<size_t>(line)] = lineFloor[static_cast<size_t>(line)];
+      }
+
+    // Cells are always anchored to the top of their line: a row of labelled controls reads
+    // as one straight baseline without measuring each cell's internals.
     const ImVec2 start = ImGui::GetCursorScreenPos();
     float y = start.y;
     float x = start.x + offset;
-    float lineHeight = 0.0f;
+    int renderedLine = 0;
     for (size_t index = 0; index < items.size(); index++) {
       const float width = widths[index];
-      if (wrap && x > start.x + offset && x + width > start.x + available + 0.5f) {
-        y += lineHeight + gap;
+      const int line = lineOf[index];
+      if (line != renderedLine) {
+        y += lineSettled[static_cast<size_t>(renderedLine)] + gap;
         x = start.x + offset;
-        lineHeight = 0.0f;
+        renderedLine = line;
       }
-      renderCellAt(renderer, ctx, items[index], x, y, width, "row." + std::to_string(index));
-      lineHeight = std::max(lineHeight, ImGui::GetItemRectSize().y);
+      renderCellAt(renderer, ctx, items[index], x, y, width, "row." + std::to_string(index),
+                   lineFloor[static_cast<size_t>(line)]);
+      lineSettled[static_cast<size_t>(line)] =
+          std::max(lineSettled[static_cast<size_t>(line)], ImGui::GetItemRectSize().y);
+      if (std::getenv("OPENUI_DEBUG_LAYOUT"))
+        std::fprintf(stderr,
+                     "CELL key=%s idx=%zu line=%d x=%.1f y=%.1f w=%.1f floor=%.1f cell=%.1f\n",
+                     rowHeightKey.c_str(), index, line, x, y, width,
+                     lineFloor[static_cast<size_t>(line)], ImGui::GetItemRectSize().y);
       x += width + gap + extraGap;
     }
-    ImGui::SetCursorScreenPos(ImVec2(start.x, y + lineHeight));
+    if (align == "stretch")
+      for (int line = 0; line < lineCount; line++) {
+        renderer.setCachedMetric(rowHeightKey + "." + std::to_string(line),
+                                 lineSettled[static_cast<size_t>(line)]);
+        if (std::getenv("OPENUI_DEBUG_LAYOUT"))
+          std::fprintf(stderr, "ROW key=%s line=%d settled=%.1f\n", rowHeightKey.c_str(), line,
+                       lineSettled[static_cast<size_t>(line)]);
+      }
+    ImGui::SetCursorScreenPos(
+        ImVec2(start.x, y + lineSettled[static_cast<size_t>(renderedLine)]));
     ImGui::Dummy(ImVec2(available, 0.0f));
     return;
   }

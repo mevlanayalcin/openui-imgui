@@ -44,6 +44,12 @@ struct Pen {
     draw->PathArcTo(at(x, y), r * size, a0, a1, 24);
     draw->PathStroke(color, 0, thickness);
   }
+  void triangle(float x0, float y0, float x1, float y1, float x2, float y2) const {
+    draw->PathLineTo(at(x0, y0));
+    draw->PathLineTo(at(x1, y1));
+    draw->PathLineTo(at(x2, y2));
+    draw->PathFillConvex(color);
+  }
   void bezier(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) const {
     draw->AddBezierCubic(at(x0, y0), at(x1, y1), at(x2, y2), at(x3, y3), color, thickness);
   }
@@ -363,10 +369,24 @@ void pauseIcon(const Pen& p) {
   p.line(0.64f, 0.20f, 0.64f, 0.80f);
 }
 
+// Circular "refresh" arrow: a 280-degree ring around the centre with a filled arrowhead on
+// the clockwise tangent at its end. Every vertex stays inside 0.44 of the 1x1 box, so the
+// glyph keeps its shape even when drawn at 13-15px inside an icon button.
 void refreshIcon(const Pen& p) {
-  p.arc(0.5f, 0.5f, 0.32f, -60.0f * kDeg, 200.0f * kDeg);
-  const float head[] = {0.72f, 0.64f, 0.84f, 0.50f, 0.66f, 0.46f};
-  p.poly(head, 3);
+  constexpr float kRadius = 0.33f;
+  const float start = -20.0f * kDeg; // upper right
+  const float sweep = 280.0f * kDeg;
+  p.arc(0.5f, 0.5f, kRadius, start, start + sweep);
+  const float tip = start + sweep;
+  const float nx = std::cos(tip);
+  const float ny = std::sin(tip);
+  const float tx = -ny; // tangent along the sweep direction
+  const float ty = nx;
+  const float px = 0.5f + kRadius * nx;
+  const float py = 0.5f + kRadius * ny;
+  p.triangle(px + tx * 0.14f, py + ty * 0.14f,
+             px - tx * 0.09f + nx * 0.11f, py - ty * 0.09f + ny * 0.11f,
+             px - tx * 0.09f - nx * 0.11f, py - ty * 0.09f - ny * 0.11f);
 }
 
 void downloadIcon(const Pen& p) {
