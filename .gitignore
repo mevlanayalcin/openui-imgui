@@ -1,0 +1,58 @@
+# Build trees
+build/
+build-*/
+cmake-build-*/
+_deps/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+compile_commands.json
+
+# Emscripten / web distribution output
+web-dist/
+*.wasm
+*.wasm.map
+*.js.map
+*.data
+*.symbols
+
+# Object and archive files
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.gcda
+*.gcno
+*.gcov
+
+# Screenshots, captures and rendered frames
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.tga
+
+# Local machine settings and secrets
+.env
+.env.*
+*.local
+.nebius
+*.pem
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.cache/
+.clangd/
